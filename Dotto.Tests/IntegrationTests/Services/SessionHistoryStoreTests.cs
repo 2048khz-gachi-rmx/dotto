@@ -34,10 +34,25 @@ public class SessionHistoryStoreTests : TestDatabaseFixtureBase
         var createdOn = TestDateTimeProvider.UtcNow;
 
         await store.SaveAsync(41, "abc123", "{\"first\":true}", createdOn);
-        var overwritten = await store.SaveAsync(41, "abc123", "{\"second\":true}", createdOn);
+        var overwritten = await store.SaveAsync(
+            41, "abc123", "{\"second\":true}", createdOn.AddMinutes(1));
 
         overwritten.ShouldBeFalse();
         First(await store.LoadAsync(41, "abc123"), "first").ShouldBeTrue();
+        (await DbContext.SessionHistories.CountAsync()).ShouldBe(1);
+    }
+
+    [Test]
+    public async Task Save_ReplacesTheRowOfTheSameRunAttempt()
+    {
+        var store = CreateStore();
+        var createdOn = TestDateTimeProvider.UtcNow;
+
+        await store.SaveAsync(41, "abc123", "{\"first\":true}", createdOn);
+        var replaced = await store.SaveAsync(41, "abc123", "{\"first\":false}", createdOn);
+
+        replaced.ShouldBeTrue();
+        First(await store.LoadAsync(41, "abc123"), "first").ShouldBeFalse();
         (await DbContext.SessionHistories.CountAsync()).ShouldBe(1);
     }
 

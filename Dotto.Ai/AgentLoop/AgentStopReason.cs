@@ -13,5 +13,8 @@ public enum AgentStopReason
     ProviderError,
 
     /// <summary>The caller cancelled the run. Any partial assistant message is kept.</summary>
-    Cancelled
+    Cancelled,
+
+    /// <summary>A hook failed; the exception still propagates after cleanup.</summary>
+    HookFailure
 }

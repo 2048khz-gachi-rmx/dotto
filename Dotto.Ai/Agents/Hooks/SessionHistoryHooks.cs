@@ -1,8 +1,9 @@
 using System.Collections.Immutable;
-using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Agents.Base;
+using Dotto.Ai.AgentLoop;
 using Dotto.Application.Abstractions.Ai;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace Dotto.Ai.Agents.Hooks;
 
@@ -14,7 +15,8 @@ public sealed class SessionHistoryHooks(
     ISessionHistoryStore store,
     ulong authorId,
     string sessionId,
-    DateTime createdOn) : IAgentLoopHooks
+    DateTime createdOn,
+    ILogger logger) : IAgentLoopHooks
 {
     public HookStep? OnRunCompleted(IReadOnlyAgentRun run, CancellationToken ct)
     {
@@ -25,7 +27,18 @@ public sealed class SessionHistoryHooks(
         ImmutableArray<ChatMessage> messages = run.Messages;
         var data = SessionHistorySerializer.Serialize(messages);
 
-        return Hook.Seq((_, token) =>
-            new ValueTask(store.SaveAsync(authorId, sessionId, data, createdOn, token)));
+        return Hook.Seq(async (_, token) =>
+        {
+            try
+            {
+                await store.SaveAsync(authorId, sessionId, data, createdOn, token);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // The answer already exists; a failed write must not turn a good run into a crash.
+                logger.LogWarning(
+                    exception, "Could not store session {SessionId} of {AuthorId}", sessionId, authorId);
+            }
+        });
     }
 }

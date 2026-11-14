@@ -58,13 +58,17 @@ public class ForkHooksTests
         await step!(run, CancellationToken.None);
 
         run.Messages[0].Text.ShouldBe("today's prompt");
-        run.Messages[1].Role.ShouldBe(ChatRole.User);
-        run.Messages[1].Text.ShouldContain("abc123");
-        run.Messages[1].Text.ShouldContain("what were we doing?");
-        run.Messages.Skip(2).Select(message => message.Text)
-            .ShouldBe(["earlier question", "earlier answer"]);
+        run.Messages[1].Text.ShouldBe("earlier question");
+        run.Messages[2].Text.ShouldBe("earlier answer");
+
+        // The notice comes last: it only makes sense against the restored history.
+        var notice = run.Messages[3];
+        notice.Role.ShouldBe(ChatRole.User);
+        notice.Text.ShouldContain("abc123");
+        notice.Text.ShouldContain("what were we doing?");
 
         feature.HasPending.ShouldBeFalse();
+        feature.HasForked.ShouldBeTrue();
     }
 
     [Test]
@@ -105,15 +109,40 @@ public class ForkHooksTests
     }
 
     [Test]
+    public async Task ATrailingUnansweredToolCallIsDroppedFromTheRestore()
+    {
+        var stored = Stored.Append(new ChatMessage(ChatRole.Assistant,
+        [
+            new FunctionCallContent("call_1", "ExecuteCommand",
+                new Dictionary<string, object?> { ["command"] = "ls" })
+        ]));
+
+        var feature = new SessionForkFeature();
+        var tool = ForkSessionTool.Create(feature, StoreWith(SessionHistorySerializer.Serialize(stored)), Author);
+        await Fork(tool, "abc123");
+
+        var run = new AgentRun { Messages = [new ChatMessage(ChatRole.System, "prompt")] };
+        await new ForkHooks(feature).OnRequest(run, new AgentRequest([], new ChatOptions()), default)!(run, default);
+
+        run.Messages.Select(message => message.Role).ShouldBe(
+            [ChatRole.System, ChatRole.User, ChatRole.Assistant, ChatRole.User]);
+        run.Messages[2].Text.ShouldBe("earlier answer");
+    }
+
+    [Test]
     public async Task OnlyOneForkPerRun()
     {
         var feature = new SessionForkFeature();
         var tool = ForkSessionTool.Create(feature, StoreWith(SessionHistorySerializer.Serialize(Stored)), Author);
 
         await Fork(tool, "abc123");
+
+        var run = new AgentRun { Messages = [new ChatMessage(ChatRole.System, "prompt")] };
+        await new ForkHooks(feature).OnRequest(run, new AgentRequest([], new ChatOptions()), default)!(run, default);
+
         var second = (await Fork(tool, "abc123"))?.ToString();
 
-        second.ShouldContain("already been forked");
+        second.ShouldContain("already forked a session");
     }
 
     [Test]

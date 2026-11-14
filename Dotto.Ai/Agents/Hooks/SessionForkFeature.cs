@@ -17,10 +17,16 @@ public sealed class SessionForkFeature
 
     public string? Explanation { get; set; }
 
+    /// <summary>The session this run has already forked to, if any — a run accepts one fork.</summary>
+    public string? AppliedSessionId { get; private set; }
+
     public bool HasPending => PendingSessionId is not null;
 
-    public void Clear()
+    public bool HasForked => AppliedSessionId is not null;
+
+    public void MarkApplied()
     {
+        AppliedSessionId ??= PendingSessionId;
         PendingSessionId = null;
         PendingMessages = [];
         Explanation = null;

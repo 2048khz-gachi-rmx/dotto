@@ -22,8 +22,10 @@ namespace Dotto.Ai.Agents.Hooks;
 public sealed class BudgetHooks(Func<AgentProgress?> progress) : IAgentLoopHooks
 {
     /// <summary>
-    /// How many turns in a row may consist only of refused calls before the run is ended. One
-    /// refusal turn is normal (the model reads the notice and answers); two means it is arguing.
+    /// How many turns in a row may contain a refused call before the run is ended. One refusal
+    /// turn is normal (the model reads the notice and answers); two means it is arguing. A turn
+    /// where an exempt delivery tool still ran counts, because the model is still asking for
+    /// refused work.
     /// </summary>
     private const int RefusedTurnStrikes = 2;
 

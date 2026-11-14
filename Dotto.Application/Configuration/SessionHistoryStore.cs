@@ -43,8 +43,19 @@ internal sealed class SessionHistoryStore(
         catch (DbUpdateException exception)
             when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            // The id was taken between minting and writing. Never overwrite: the run's history is
-            // simply not stored, and the answer already went out with an unverified id.
+            dbContext.Entry(history).State = EntityState.Detached;
+
+            // The same run retrying its write replaces its own row; anything else is a different
+            // session that happened to mint the same id, and must never be overwritten.
+            if (await IsSameRunAsync(authorId, sessionId, createdOn, ct))
+            {
+                await dbContext.SessionHistories
+                    .Where(row => row.AuthorId == authorId && row.SessionId == sessionId)
+                    .ExecuteUpdateAsync(row => row.SetProperty(h => h.Data, data), ct);
+
+                return true;
+            }
+
             logger.LogWarning(
                 "Session {SessionId} of {AuthorId} was already stored; history not written",
                 sessionId, authorId);
@@ -53,7 +64,16 @@ internal sealed class SessionHistoryStore(
         finally
         {
             // The context outlives the call; a tracked row would collide with a later insert.
-            dbContext.Entry(history).State = EntityState.Detached;
+            if (dbContext.Entry(history).State != EntityState.Detached)
+                dbContext.Entry(history).State = EntityState.Detached;
         }
     }
+
+    private Task<bool> IsSameRunAsync(
+        ulong authorId, string sessionId, DateTime createdOn, CancellationToken ct) =>
+        dbContext.SessionHistories
+            .AsNoTracking()
+            .AnyAsync(row => row.AuthorId == authorId
+                             && row.SessionId == sessionId
+                             && row.CreatedOn == createdOn, ct);
 }

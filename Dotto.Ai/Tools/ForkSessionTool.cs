@@ -34,8 +34,9 @@ internal sealed class ForkSessionTool(
 
     [Description(
         "Replace this conversation with the stored history of one of your earlier sessions. " +
-        "Use it when the user asks to continue or resume an earlier session. The conversation is " +
-        "swapped at the start of your next turn, so finish this one first.")]
+        "Use it when the user asks to continue or resume an earlier session. Everything this run " +
+        "produced is discarded — only the stored session and a notice of these messages remain — " +
+        "and the swap happens at the start of your next turn.")]
     public async Task<string> ForkSession(
         [Description("The six-character session id from the earlier answer's footer.")]
         string sessionId,
@@ -43,6 +44,9 @@ internal sealed class ForkSessionTool(
         string? explanation = null,
         CancellationToken cancellationToken = default)
     {
+        if (feature.HasForked)
+            return "This run has already forked a session; a run accepts only one fork.";
+
         if (feature.HasPending)
             return "A session has already been forked in this run; the conversation will be replaced " +
                    "at the start of the next turn.";

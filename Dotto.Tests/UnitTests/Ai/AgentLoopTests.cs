@@ -352,6 +352,17 @@ public class AgentLoopTests
     }
 
     [Test]
+    public async Task AHookFailureIsRecordedAsItsOwnStopReason()
+    {
+        var harness = new Harness(Answer("never sent"));
+        harness.Add(new Probe { TurnCompleted = _ => throw new InvalidOperationException("boom") });
+
+        await Should.ThrowAsync<AgentLoopHookException>(() => harness.RunAsync());
+
+        harness.Run.StopReason.ShouldBe(AgentStopReason.HookFailure);
+    }
+
+    [Test]
     public async Task HooksSeeTheToolsTypedResult()
     {
         var harness = new Harness(Call("run", ("command", "false")), Answer("done"));

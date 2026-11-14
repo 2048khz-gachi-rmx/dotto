@@ -78,12 +78,15 @@ public class ChatAssistant(
             // visible to anyone.
             var progress = context.Progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns);
 
+            // Order matters: the fork replaces the conversation, so its step must run before
+            // steering appends what arrived during the run — otherwise a drained message is
+            // thrown away by the swap.
             IAgentLoopHooks[] hooks =
             [
                 new BudgetHooks(() => progress),
-                new SteeringHooks(queue),
                 new ForkHooks(fork),
-                new SessionHistoryHooks(sessionStore, context.CallerId, sessionId, createdAt)
+                new SteeringHooks(queue),
+                new SessionHistoryHooks(sessionStore, context.CallerId, sessionId, createdAt, logger)
             ];
 
             await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)

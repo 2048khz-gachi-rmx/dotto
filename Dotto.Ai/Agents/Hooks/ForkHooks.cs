@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text;
 using System.Xml.Linq;
 using Dotto.Ai.AgentLoop;
@@ -34,24 +35,36 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
         return Hook.Sync(mutable =>
         {
             mutable.ReplaceMessages(Splice(currentSystem, notice, restored));
-            feature.Clear();
+            feature.MarkApplied();
         });
     }
 
     private static IEnumerable<ChatMessage> Splice(
-        ChatMessage? currentSystem, ChatMessage notice, IEnumerable<ChatMessage> restored)
+        ChatMessage? currentSystem, ChatMessage notice, ImmutableArray<ChatMessage> restored)
     {
         if (currentSystem is not null)
             yield return currentSystem;
 
-        yield return notice;
+        // Only the stored leading system prompt is dropped — the run keeps its own. A later
+        // system message in stored history is part of what the provider originally saw.
+        var history = restored.Length > 0 && restored[0].Role == ChatRole.System
+            ? restored[1..]
+            : restored;
 
-        // The stored system prompt is dropped: the run keeps its own.
-        foreach (var message in restored)
+        // A run stored mid-batch ends with an assistant message asking for tools that never ran;
+        // restoring it would send a request with a dangling call, which the provider rejects.
+        if (history.Length > 0
+            && history[^1].Role == ChatRole.Assistant
+            && history[^1].Contents.OfType<FunctionCallContent>().Any())
         {
-            if (message.Role != ChatRole.System)
-                yield return message;
+            history = history[..^1];
         }
+
+        foreach (var message in history)
+            yield return message;
+
+        // After the restored history: it describes the messages this run had before the fork.
+        yield return notice;
     }
 
     /// <summary>

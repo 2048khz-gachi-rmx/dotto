@@ -50,7 +50,9 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
                 await PointAsync(request, cancellationToken, (hook, view, args, ct) => hook.OnRequest(view, args, ct));
 
                 // Lookup uses what this turn advertised, not the registry: a tool withheld by a
-                // hook must not be executable when the model asks for it anyway.
+                // hook must not be executable when the model asks for it anyway. The provider is
+                // told the same list; advertising is only ever expressed through AgentRequest.Tools,
+                // so an Options.Tools a hook set earlier is overwritten here.
                 var tools = request.Tools;
                 request.Options.Tools = [.. tools.Select(tool => (AITool)tool.Function)];
 
@@ -97,8 +99,13 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
         }
         catch (Exception exception)
         {
-            if (exception is OperationCanceledException)
-                run.Stop(AgentStopReason.Cancelled);
+            // Every escaping exception gets a reason, so a finished run always says how it ended.
+            run.Stop(exception switch
+            {
+                OperationCanceledException => AgentStopReason.Cancelled,
+                AgentLoopHookException => AgentStopReason.HookFailure,
+                _ => AgentStopReason.ProviderError
+            });
 
             failure = exception;
         }

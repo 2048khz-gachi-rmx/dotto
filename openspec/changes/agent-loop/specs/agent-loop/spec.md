@@ -130,7 +130,9 @@ is appended; `OnRunCompleted` once after the loop ends.
 
 An `OnRequest` step SHALL be able to replace or narrow `AgentRequest.Tools` and
 `AgentRequest.Options` for that request only. The run's registry SHALL remain unchanged, and a tool
-withheld this way SHALL NOT be executable even if the model calls it.
+withheld this way SHALL NOT be executable even if the model calls it. After the steps have run, the
+loop SHALL copy `AgentRequest.Tools` into `AgentRequest.Options.Tools` before sending, so tool
+advertising is expressed only through `AgentRequest.Tools`.
 
 #### Scenario: A request override applies to one request only
 
@@ -155,7 +157,9 @@ become the result. An `OnToolCallCompleted` hook SHALL be able to replace `Agent
 
 ### Requirement: Stop Reasons
 
-A run SHALL end with exactly one of `Answered`, `TurnLimit` or `ProviderError`. The first stop
+A finished run SHALL end with exactly one of `Answered`, `TurnLimit`, `ProviderError`, `Cancelled`
+or `HookFailure` — an exception that escapes the loop records its reason before propagating, so a
+run never ends without one. The first stop
 SHALL win and later stops SHALL NOT replace it. A stop requested by a hook SHALL be honoured at the
 end of the current turn, which still completes, and SHALL take precedence over `Answered`.
 
@@ -287,8 +291,8 @@ read-only `IFeatureCollection`; writes SHALL happen through a `HookStep`.
 
 #### Scenario: A feature registered under an interface is found by that interface
 
-- **WHEN** a fork is set as `ISessionForkFeature`
-- **THEN** `Get<ISessionForkFeature>()` finds it and `Get<SessionFork>()` does not
+- **WHEN** a fork is set as a `SessionForkFeature`
+- **THEN** it is found by that type and not by any other registration
 
 ### Requirement: Features Are Shared Through the Run
 

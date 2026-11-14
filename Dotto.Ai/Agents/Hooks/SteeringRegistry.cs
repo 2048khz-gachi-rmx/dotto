@@ -10,6 +10,12 @@ namespace Dotto.Ai.Agents.Hooks;
 /// Singleton, and the only piece of cross-scope state in the steering path: the queue itself
 /// belongs to the run, the registry only points at it while it exists.
 /// </para>
+/// <para>
+/// One run per channel is steering's working assumption: a second concurrent <c>/ai</c> run in the
+/// same channel takes the channel's queue over, and the first run stops receiving fresh messages
+/// (it keeps whatever it already drained). That is the intended trade — a channel conversation
+/// steers the run the user is talking to.
+/// </para>
 /// </summary>
 public sealed class SteeringRegistry
 {

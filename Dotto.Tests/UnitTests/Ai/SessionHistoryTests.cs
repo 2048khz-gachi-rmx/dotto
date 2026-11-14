@@ -3,6 +3,7 @@ using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Application.Abstractions.Ai;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
 
@@ -17,7 +18,7 @@ public class SessionHistoryTests
         store.SaveAsync(default, default!, default!, default, default)
             .ReturnsForAnyArgs(Task.FromResult(true));
         var createdOn = new DateTime(2026, 11, 15, 3, 0, 0, DateTimeKind.Utc);
-        var hooks = new SessionHistoryHooks(store, 41, "abc123", createdOn);
+        var hooks = new SessionHistoryHooks(store, 41, "abc123", createdOn, NullLogger.Instance);
 
         var run = new AgentRun
         {
@@ -46,7 +47,7 @@ public class SessionHistoryTests
     public void DoesNotWriteARunThatNeverReachedTheAssistant()
     {
         var store = Substitute.For<ISessionHistoryStore>();
-        var hooks = new SessionHistoryHooks(store, 41, "abc123", DateTime.UtcNow);
+        var hooks = new SessionHistoryHooks(store, 41, "abc123", DateTime.UtcNow, NullLogger.Instance);
         var run = new AgentRun { Messages = [new ChatMessage(ChatRole.User, "hello")] };
 
         hooks.OnRunCompleted(run, CancellationToken.None).ShouldBeNull();
