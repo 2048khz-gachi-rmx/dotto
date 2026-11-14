@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+using Dotto.Ai.Tools;
 using Microsoft.Extensions.AI;
 
 namespace Dotto.Ai.AgentLoop;
@@ -6,153 +8,259 @@ namespace Dotto.Ai.AgentLoop;
 /// The agent loop, owned by us rather than by a wrapped chat client.
 /// <para>
 /// Modelled on pi's loop (<c>pi-agent-core/dist/agent-loop.js</c>): one iteration is one provider
-/// request plus the tools that request asked for; the message list is a single list this loop
-/// appends to, never a copy rebuilt per iteration; and pending steering messages take part in the
-/// continue/stop decision, so a message that arrives while the model was answering still gets
-/// delivered.
+/// request plus the tools that request asked for, and the message list is a single list this loop
+/// appends to, never a copy rebuilt per iteration. Owning it is what makes the two things this app
+/// needs possible: replacing the conversation mid-run (a fork) and injecting a message mid-run
+/// (steering). <c>FunctionInvokingChatClient</c> rebuilds its history every iteration and offers
+/// neither.
 /// </para>
 /// <para>
-/// Owning the loop is what makes the two features this app needs possible without wrapping
-/// clients: replacing the conversation mid-run (a fork is a write to <see cref="AgentLoopRequest.Messages"/>)
-/// and injecting a message mid-run (a drain at a defined point). <c>FunctionInvokingChatClient</c>
-/// rebuilds its history every iteration and offers neither.
+/// The loop knows nothing about forks, budgets or Discord. Everything app-specific arrives as an
+/// <see cref="IAgentLoopHooks"/>: its methods run in registration order before the point's
+/// <see cref="HookStep"/>s, and the steps run in that same order afterwards.
 /// </para>
 /// </summary>
-public static class AgentLoopRunner
+public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyList<IAgentLoopHooks> hooks)
 {
     /// <summary>
-    /// Requests allowed past the turn budget before the loop gives up. The budget itself is spent
-    /// per turn and enforced by refusing calls, so the overrun exists only to let the model answer
-    /// after a refusal and to stop a model that keeps calling exempt (delivery) tools forever.
+    /// A safety net, not a policy: compositions supply their own budget hook. If one is forgotten
+    /// or misconfigured, a run cannot spin forever.
     /// </summary>
-    public const int OverrunAllowance = 5;
+    public const int HardTurnLimit = 200;
 
-    public static async Task<AgentLoopResult> RunAsync(
-        AgentLoopRequest request, CancellationToken cancellationToken)
+    public async Task RunAsync(CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(request);
+        Exception? failure = null;
 
-        var messages = request.Messages;
-        var progress = request.Progress;
-        var dispatcher = new ToolDispatcher(request.Tools, progress, request.Logger);
-
-        var turns = 0;
-        var stopReason = AgentStopReason.Answered;
-        var forcedFinalRequest = false;
-
-        while (true)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            turns = progress.BeginTurn();
-
-            var response = await RequestAsync(request, withoutTools: forcedFinalRequest, cancellationToken);
-            var assistant = response.Messages.LastOrDefault();
-            if (assistant is null)
+            while (true)
             {
-                stopReason = AgentStopReason.ProviderError;
-                break;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            messages.Add(assistant);
-
-            if (assistant.Contents.OfType<ErrorContent>().Any())
-            {
-                stopReason = AgentStopReason.ProviderError;
-                break;
-            }
-
-            var calls = assistant.Contents.OfType<FunctionCallContent>().ToArray();
-
-            if (calls.Length > 0)
-            {
-                var batch = await dispatcher.ExecuteAsync(calls, cancellationToken);
-                messages.Add(new ChatMessage(ChatRole.Tool, batch.Results.Cast<AIContent>().ToArray()));
-
-                // Every call in this batch was refused: the budget is spent. Give the model one
-                // request with no tools so it has to answer with what it already has, then stop.
-                if (batch.Executed == 0)
+                if (run.Turn >= HardTurnLimit)
                 {
-                    if (forcedFinalRequest)
-                        break;
+                    run.StopReason ??= AgentStopReason.TurnLimit;
+                    break;
+                }
 
-                    forcedFinalRequest = true;
-                    continue;
+                run.Turn++;
+
+                // A hook that replaces the request's messages replaces the run's: one conversation.
+                var request = new AgentRequest(run, run.Tools, run.Options?.Clone() ?? new ChatOptions());
+                await PointAsync(request, cancellationToken, (hook, view, args, ct) => hook.OnRequest(view, args, ct));
+
+                var response = await RequestAsync(request, cancellationToken);
+                var assistant = response.Messages.LastOrDefault();
+                if (assistant is null)
+                {
+                    run.StopReason ??= AgentStopReason.ProviderError;
+                    break;
+                }
+
+                await PointAsync(response, cancellationToken, (hook, view, args, ct) => hook.OnResponse(view, args, ct));
+                run.Append(assistant);
+
+                if (assistant.Contents.OfType<ErrorContent>().Any())
+                {
+                    run.StopReason ??= AgentStopReason.ProviderError;
+                    break;
+                }
+
+                var calls = assistant.Contents.OfType<FunctionCallContent>().ToArray();
+                if (calls.Length > 0)
+                    run.Append(await ExecuteBatchAsync(calls, cancellationToken));
+
+                // A hook that appended messages (steering) keeps the loop alive even when the model
+                // answered, so a message that arrived during the answer is not silently dropped.
+                var before = run.Messages.Length;
+                await PointAsync(cancellationToken, (hook, view, ct) => hook.OnTurnCompleted(view, ct));
+                var injected = run.Messages.Length > before;
+
+                if (run.StopRequested)
+                    break;
+
+                if (calls.Length == 0 && !injected)
+                {
+                    run.StopReason ??= AgentStopReason.Answered;
+                    break;
                 }
             }
-
-            // Steering is delivered after the turn's tool results and before the next request.
-            // One message per turn, and a delivered message keeps the loop alive even when the
-            // model already answered, so it is not silently dropped.
-            if (request.Steering?.TryTake(out var steered) == true)
-            {
-                messages.Add(steered);
-                continue;
-            }
-
-            if (calls.Length == 0)
-                break;
-
-            if (turns >= progress.MaxTurns + OverrunAllowance)
-            {
-                stopReason = AgentStopReason.TurnLimit;
-                break;
-            }
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
         }
 
-        return new AgentLoopResult(
-            messages,
-            progress.RefusedCalls > 0 ? AgentStopReason.TurnLimit : stopReason,
-            progress.Turns,
-            progress.RefusedCalls);
+        // Always runs: the recorder/overview hooks write here, and they must do so on the failure
+        // path too. A cancelled token would defeat that, so cleanup gets its own.
+        try
+        {
+            await PointAsync(CancellationToken.None, (hook, view, ct) => hook.OnRunCompleted(view, ct));
+        }
+        catch (AgentLoopHookException) when (failure is not null)
+        {
+            // The run's own failure is the one worth surfacing; a broken cleanup hook must not mask it.
+        }
+
+        if (failure is not null)
+            ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     /// <summary>
-    /// One streaming request, accumulated into a response. Streaming is how the provider is
-    /// driven; the caller decides what to do with partial content (currently: keep it only when
-    /// the request is cancelled, so a half-written turn is visible to whoever inspects the run).
+    /// Runs one point: every hook's method first (in order, synchronous), then every step it
+    /// returned (in order, awaited). A hook that throws contributes no step but does not stop the
+    /// others from applying theirs; the failures surface together afterwards.
     /// </summary>
-    private static async Task<ChatResponse> RequestAsync(
-        AgentLoopRequest request, bool withoutTools, CancellationToken cancellationToken)
+    private async ValueTask PointAsync<TArgs>(
+        TArgs args,
+        CancellationToken cancellationToken,
+        Func<IAgentLoopHooks, IReadOnlyAgentRun, TArgs, CancellationToken, HookStep?> begin)
     {
-        var options = request.Options?.Clone() ?? new ChatOptions();
-        IList<AITool> tools = withoutTools
-            ? []
-            : [.. request.Tools.Select(tool => (AITool)tool.Function)];
-        options.Tools = tools;
+        List<HookStep>? steps = null;
+        List<Exception>? failures = null;
 
-        if (withoutTools)
-            options.ToolMode = ChatToolMode.None;
+        foreach (var hook in hooks)
+        {
+            try
+            {
+                if (begin(hook, run, args, cancellationToken) is { } step)
+                    (steps ??= []).Add(step);
+            }
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
+        }
 
+        if (steps is not null)
+        {
+            foreach (var step in steps)
+            {
+                try
+                {
+                    await step(run, cancellationToken);
+                }
+                catch (Exception exception)
+                {
+                    (failures ??= []).Add(exception);
+                }
+            }
+        }
+
+        if (failures is { Count: > 0 })
+            throw new AgentLoopHookException(failures);
+    }
+
+    private ValueTask PointAsync(
+        CancellationToken cancellationToken,
+        Func<IAgentLoopHooks, IReadOnlyAgentRun, CancellationToken, HookStep?> begin) =>
+        PointAsync(NoArgs.Value, cancellationToken, (hook, view, _, ct) => begin(hook, view, ct));
+
+    private readonly record struct NoArgs
+    {
+        public static readonly NoArgs Value = default;
+    }
+
+    private async Task<ChatMessage> ExecuteBatchAsync(
+        IReadOnlyList<FunctionCallContent> calls, CancellationToken cancellationToken)
+    {
+        var results = new List<AIContent>(calls.Count);
+
+        foreach (var content in calls)
+        {
+            var call = new AgentToolCall(content, FindTool(content.Name));
+            await PointAsync(call, cancellationToken, (hook, view, args, ct) => hook.OnToolCallStarting(view, args, ct));
+
+            if (call.Refusal is not null)
+                call.Result = call.Refusal;
+            else
+                await ExecuteAsync(call, cancellationToken);
+
+            await PointAsync(call, cancellationToken, (hook, view, args, ct) => hook.OnToolCallCompleted(view, args, ct));
+            results.Add(new FunctionResultContent(call.CallId, call.Result ?? string.Empty));
+        }
+
+        return new ChatMessage(ChatRole.Tool, results);
+    }
+
+    /// <summary>
+    /// A failing tool is an outcome the model can react to: a reported failure is passed through
+    /// as written, and any other exception is reported as text so one broken tool cannot end the
+    /// run. Cancellation is never swallowed.
+    /// </summary>
+    private static async Task ExecuteAsync(AgentToolCall call, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (call.Tool is null)
+        {
+            call.Result = $"Unknown tool '{call.Name}'.";
+            return;
+        }
+
+        try
+        {
+            var value = await call.Tool.Function.InvokeAsync(new AIFunctionArguments(call.Arguments), cancellationToken);
+            call.Result = value switch
+            {
+                IToolResult typed => typed.Text,
+                null => string.Empty,
+                _ => value.ToString() ?? string.Empty
+            };
+            call.Executed = true;
+        }
+        catch (OperationCanceledException)
+        {
+            call.Result = "Cancelled";
+            throw;
+        }
+        catch (ToolFailureException failure)
+        {
+            call.Result = failure.Message;
+            call.Executed = true;
+        }
+        catch (Exception exception)
+        {
+            call.Result = $"Tool '{call.Name}' failed: {exception.Message}";
+            call.Executed = true;
+        }
+    }
+
+    private AgentTool? FindTool(string name) =>
+        run.Tools.FirstOrDefault(tool => tool.Name == name);
+
+    /// <summary>
+    /// One streaming request, accumulated into a response. Streaming is how the provider is driven;
+    /// a cancelled request keeps whatever it had produced so the partial turn is inspectable.
+    /// </summary>
+    private async Task<ChatResponse> RequestAsync(AgentRequest request, CancellationToken cancellationToken)
+    {
         var updates = new List<ChatResponseUpdate>();
         try
         {
-            await foreach (var update in request.Client.GetStreamingResponseAsync(
-                               request.Messages, options, cancellationToken))
+            await foreach (var update in client.GetStreamingResponseAsync(
+                               request.Messages, request.Options, cancellationToken))
             {
                 updates.Add(update);
             }
         }
         catch (OperationCanceledException)
         {
-            AppendPartial(request.Messages, updates);
+            AppendPartial(updates);
             throw;
         }
 
         return updates.Count == 0 ? new ChatResponse() : updates.ToChatResponse();
     }
 
-    /// <summary>
-    /// Keeps whatever the provider had produced when a request was cancelled. The exception still
-    /// propagates; this only means the conversation reflects what was said before the abort.
-    /// </summary>
-    private static void AppendPartial(List<ChatMessage> messages, List<ChatResponseUpdate> updates)
+    private void AppendPartial(List<ChatResponseUpdate> updates)
     {
         if (updates.Count == 0)
             return;
 
         var partial = updates.ToChatResponse().Messages.LastOrDefault();
         if (partial is { Contents.Count: > 0 })
-            messages.Add(partial);
+            run.Append(partial);
     }
 }

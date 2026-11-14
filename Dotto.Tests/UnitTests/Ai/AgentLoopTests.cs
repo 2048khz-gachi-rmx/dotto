@@ -1,6 +1,6 @@
+using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Dotto.Ai.AgentLoop;
-using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Tools;
 using Microsoft.Extensions.AI;
 using Shouldly;
@@ -8,90 +8,224 @@ using Shouldly;
 namespace Dotto.Tests.UnitTests.Ai;
 
 /// <summary>
-/// Pins the owned loop's contract: one request per turn, tools fed back into the conversation,
-/// the turn budget enforced by refusing calls, steering delivered after tool results, and tool
-/// failures arriving as text rather than as exceptions.
+/// Pins the owned loop: one request per turn, tools fed back into the conversation, hooks running
+/// their phase-one bodies before any step applies, fork by request replacement, drain-all steering,
+/// and failures that never orphan another hook's work.
 /// </summary>
 public class AgentLoopTests
 {
     [Test]
-    public async Task AnswersWithoutTools()
+    public async Task AnswersWithoutHooks()
     {
-        var harness = new Harness(10, Answer("hello"));
+        var harness = new Harness(Answer("hello"));
 
-        var result = await harness.RunAsync();
+        await harness.RunAsync();
 
-        result.StopReason.ShouldBe(AgentStopReason.Answered);
-        result.Turns.ShouldBe(1);
-        result.Text.ShouldBe("hello");
+        harness.Run.StopReason.ShouldBe(AgentStopReason.Answered);
+        harness.Run.Turn.ShouldBe(1);
+        harness.Run.Messages.Length.ShouldBe(2);
+        harness.Run.Messages[^1].Text.ShouldBe("hello");
         harness.Client.Requests.Count.ShouldBe(1);
-        harness.Messages.Count.ShouldBe(2);
-        harness.Messages[^1].Role.ShouldBe(ChatRole.Assistant);
     }
 
     [Test]
     public async Task ToolResultIsAppendedBeforeTheNextRequest()
     {
-        var harness = new Harness(10, Call("echo", ("value", "hi")), Answer("done"));
+        var harness = new Harness(Call("echo", ("value", "hi")), Answer("done"));
         harness.Tool("echo", value => $"echo:{value}");
 
-        var result = await harness.RunAsync();
+        await harness.RunAsync();
 
-        result.StopReason.ShouldBe(AgentStopReason.Answered);
-        result.Turns.ShouldBe(2);
+        harness.Run.Turn.ShouldBe(2);
+        var toolMessage = harness.Run.Messages.Single(message => message.Role == ChatRole.Tool);
+        var result = toolMessage.Contents.OfType<FunctionResultContent>().ShouldHaveSingleItem();
+        result.CallId.ShouldBe("call-1");
+        result.Result.ShouldBe("echo:hi");
 
-        var toolMessage = harness.Messages.Single(message => message.Role == ChatRole.Tool);
-        var content = toolMessage.Contents.OfType<FunctionResultContent>().ShouldHaveSingleItem();
-        content.CallId.ShouldBe("call-1");
-        content.Result.ShouldBe("echo:hi");
-
-        // The second request saw the assistant call and its result, in that order.
         var second = harness.Client.Requests[1];
         second[^2].Role.ShouldBe(ChatRole.Assistant);
         second[^1].Role.ShouldBe(ChatRole.Tool);
-
-        var call = harness.Progress.Calls.ShouldHaveSingleItem();
-        call.Executed.ShouldBeTrue();
-        call.ToolName.ShouldBe("echo");
     }
 
     [Test]
-    public async Task BudgetExhaustionRefusesCallsThenForcesAToolFreeAnswer()
+    public async Task EveryHookBodyRunsBeforeAnyStep()
     {
-        var harness = new Harness(
-            1,
-            Call("echo", ("value", "one")),
-            Call("echo", ("value", "two")),
-            Answer("out of turns"));
-        harness.Tool("echo", value => $"echo:{value}");
+        var events = new List<string>();
+        var harness = new Harness(Answer("hello"));
+        harness.Add(new Probe
+        {
+            Response = (_, _) =>
+            {
+                events.Add("a:body");
+                return Hook.Sync(_ => events.Add("a:step"));
+            }
+        });
+        harness.Add(new Probe
+        {
+            Response = (_, _) =>
+            {
+                events.Add("b:body");
+                return Hook.Sync(_ => events.Add("b:step"));
+            }
+        });
 
-        var result = await harness.RunAsync();
+        await harness.RunAsync();
 
-        result.StopReason.ShouldBe(AgentStopReason.TurnLimit);
-        result.RefusedCalls.ShouldBe(1);
-        result.Text.ShouldBe("out of turns");
-
-        // The refused call carries the notice the model has to read.
-        LastResult(harness.Messages).ShouldBe(AgentProgress.TurnLimitNotice);
-
-        // The last request advertises no tools at all, so the model has to answer.
-        var final = harness.Client.Options[^1];
-        final.ShouldNotBeNull();
-        final.Tools.ShouldNotBeNull();
-        final.Tools.ShouldBeEmpty();
-        final.ToolMode.ShouldBe(ChatToolMode.None);
+        events.ShouldBe(new[] { "a:body", "b:body", "a:step", "b:step" });
     }
 
     [Test]
-    public async Task SteeringIsDeliveredOnePerTurnAfterToolResults()
+    public async Task EveryHooksWorkStartsBeforeTheFirstStepApplies()
+    {
+        var started = 0;
+        var applied = new List<string>();
+        var harness = new Harness(Answer("hello"));
+
+        // Both bodies run before either step, so both round-trips are in flight at the same time.
+        foreach (var name in new[] { "a", "b" })
+        {
+            harness.Add(new Probe
+            {
+                Response = (_, _) =>
+                {
+                    Interlocked.Increment(ref started);
+                    return Hook.Seq(async (_, _) =>
+                    {
+                        applied.Add($"{name}:{started}");
+                        await Task.Yield();
+                    });
+                }
+            });
+        }
+
+        await harness.RunAsync();
+
+        applied.ShouldBe(new[] { "a:2", "b:2" });
+    }
+
+    [Test]
+    public async Task ForkReplacesTheRequestAndTheRun()
+    {
+        var harness = new Harness(Answer("after fork"), Answer("ignored"));
+        harness.Add(new Probe
+        {
+            Request = (_, _) => Hook.Sync(run => run.ReplaceMessages([new ChatMessage(ChatRole.User, "restored")]))
+        });
+
+        await harness.RunAsync();
+
+        var first = harness.Client.Requests[0];
+        first.Count.ShouldBe(1);
+        first[0].Text.ShouldBe("restored");
+        harness.Run.Messages[0].Text.ShouldBe("restored");
+        harness.Run.Messages.Length.ShouldBe(2);
+    }
+
+    [Test]
+    public async Task RefusalSkipsExecutionAndBecomesTheResult()
+    {
+        var harness = new Harness(Call("echo", ("value", "hi")), Answer("ok"));
+        var invocations = 0;
+        harness.Tool("echo", value =>
+        {
+            invocations++;
+            return value;
+        });
+        harness.Add(new Probe
+        {
+            ToolStarting = (call, _) =>
+            {
+                call.Refusal = "not allowed here";
+                return Hook.Sync(_ => { });
+            }
+        });
+
+        await harness.RunAsync();
+
+        invocations.ShouldBe(0);
+        LastResult(harness.Run.Messages).ShouldBe("not allowed here");
+    }
+
+    [Test]
+    public async Task CompletedHookCanReplaceTheResult()
+    {
+        var harness = new Harness(Call("echo", ("value", "hi")), Answer("ok"));
+        harness.Tool("echo", value => value);
+        harness.Add(new Probe
+        {
+            ToolCompleted = (call, _) => Hook.Sync(_ => call.Result = "rewritten")
+        });
+
+        await harness.RunAsync();
+
+        LastResult(harness.Run.Messages).ShouldBe("rewritten");
+    }
+
+    [Test]
+    public async Task AFailingHookBodyDoesNotOrphanAnotherHooksStep()
+    {
+        var applied = 0;
+        var completed = 0;
+        var harness = new Harness(Answer("hello"));
+        harness.Add(new Probe
+        {
+            Response = (_, _) =>
+            {
+                var pending = Task.FromResult(1);
+                return Hook.Seq(async (_, _) =>
+                {
+                    await pending;
+                    applied++;
+                });
+            }
+        });
+        harness.Add(new Probe
+        {
+            Response = (_, _) => throw new InvalidOperationException("boom"),
+            RunCompleted = _ => Hook.Sync(_ => completed++)
+        });
+
+        var failure = await Should.ThrowAsync<AgentLoopHookException>(harness.RunAsync);
+
+        failure.Failures.ShouldHaveSingleItem().Message.ShouldBe("boom");
+        applied.ShouldBe(1);
+        completed.ShouldBe(1);
+    }
+
+    [Test]
+    public async Task AFailingStepDoesNotStopLaterSteps()
+    {
+        var later = 0;
+        var harness = new Harness(Answer("hello"));
+        harness.Add(new Probe
+        {
+            Response = (_, _) => Hook.Sync(_ => throw new InvalidOperationException("first"))
+        });
+        harness.Add(new Probe
+        {
+            Response = (_, _) => Hook.Sync(_ => later++)
+        });
+
+        var failure = await Should.ThrowAsync<AgentLoopHookException>(harness.RunAsync);
+
+        later.ShouldBe(1);
+        failure.Failures.ShouldHaveSingleItem().Message.ShouldBe("first");
+    }
+
+    [Test]
+    public async Task SteeringDrainsAllAtOnceAndKeepsTheRunAlive()
     {
         var queue = new SteeringQueue();
-        var harness = new Harness(10, Call("echo", ("value", "x")), Answer("after steering"))
+        var harness = new Harness(Answer("early"), Answer("late"));
+        harness.Add(new Probe
         {
-            Steering = queue
-        };
-        harness.Tool("echo", value => $"echo:{value}");
-        harness.OnRequest = count =>
+            TurnCompleted = _ => Hook.Sync(run =>
+            {
+                foreach (var steered in queue.DrainAll())
+                    run.Append(steered);
+            })
+        });
+        harness.Client.OnRequest = count =>
         {
             if (count == 1)
             {
@@ -100,123 +234,93 @@ public class AgentLoopTests
             }
         };
 
-        var result = await harness.RunAsync();
+        await harness.RunAsync();
 
-        // One message per turn, and each delivered message keeps the loop alive, so both arrive.
         queue.Count.ShouldBe(0);
-        result.Turns.ShouldBe(3);
-        result.Text.ShouldBe("after steering");
+        harness.Run.Turn.ShouldBe(2);
+        harness.Run.Messages.ShouldContain(message => message.Text == "alice: first");
+        harness.Run.Messages.ShouldContain(message => message.Text == "bob: second");
 
-        var steered = harness.Messages.FindIndex(message =>
-            message.Role == ChatRole.User && message.Text == "alice: first");
-        steered.ShouldBeGreaterThan(0);
-        harness.Messages[steered - 1].Role.ShouldBe(ChatRole.Tool);
-        harness.Messages.ShouldContain(message => message.Text == "bob: second");
+        // Both were delivered in the turn after the answer, and the second request carried them.
+        var second = harness.Client.Requests[1];
+        second.ShouldContain(message => message.Text == "alice: first");
+        second.ShouldContain(message => message.Text == "bob: second");
     }
 
     [Test]
-    public async Task SteeringKeepsTheRunAliveWhenTheModelAlreadyAnswered()
+    public async Task StopRequestedEndsTheRun()
     {
-        var queue = new SteeringQueue();
-        var harness = new Harness(10, Answer("early"), Answer("late")) { Steering = queue };
-        harness.OnRequest = count =>
+        var harness = new Harness(Answer("partial"), Answer("never"));
+        harness.Add(new Probe
         {
-            if (count == 1)
-                queue.EnqueueFrom("alice", "one more thing");
-        };
+            TurnCompleted = _ => Hook.Sync(run =>
+            {
+                run.StopReason = AgentStopReason.TurnLimit;
+                run.StopRequested = true;
+            })
+        });
 
-        var result = await harness.RunAsync();
+        await harness.RunAsync();
 
-        result.Turns.ShouldBe(2);
-        result.Text.ShouldBe("late");
-        harness.Client.Requests.Count.ShouldBe(2);
-        harness.Messages.ShouldContain(message => message.Text == "alice: one more thing");
+        harness.Client.Requests.Count.ShouldBe(1);
+        harness.Run.StopReason.ShouldBe(AgentStopReason.TurnLimit);
     }
 
     [Test]
-    public async Task ToolReportedFailureIsModelVisible()
+    public async Task MessagesAreASnapshotForBackgroundWork()
     {
-        var harness = new Harness(10, Call("fail", ("value", "ignored")), Answer("handled"));
-        harness.Tool("fail", Throws(new ToolFailureException("sandbox said no")));
+        ImmutableArray<ChatMessage> captured = default;
+        var harness = new Harness(Answer("hello"));
+        harness.Add(new Probe
+        {
+            Request = (view, _) =>
+            {
+                captured = view.Messages;                       // taken before any step runs
+                return Hook.Sync(run => run.Append(new ChatMessage(ChatRole.User, "later")));
+            }
+        });
 
-        var result = await harness.RunAsync();
+        await harness.RunAsync();
 
-        result.StopReason.ShouldBe(AgentStopReason.Answered);
-        LastResult(harness.Messages).ShouldBe("sandbox said no");
-        harness.Progress.Calls.ShouldHaveSingleItem().Failed.ShouldBeTrue();
+        captured.Length.ShouldBe(1);                            // the snapshot did not grow
+        harness.Run.Messages.Length.ShouldBe(3);
     }
 
     [Test]
-    public async Task UnexpectedToolExceptionBecomesAResultInsteadOfEndingTheRun()
+    public async Task RunCompletedRunsWhenTheProviderFails()
     {
-        var harness = new Harness(10, Call("boom", ("value", "ignored")), Answer("recovered"));
-        harness.Tool("boom", Throws(new InvalidOperationException("kaboom")));
+        var completed = 0;
+        var harness = new Harness(Answer("unused"));
+        harness.Add(new Probe
+        {
+            RunCompleted = _ => Hook.Sync(_ => completed++)
+        });
+        harness.Client.Throw = new InvalidOperationException("provider down");
 
-        var result = await harness.RunAsync();
+        await Should.ThrowAsync<InvalidOperationException>(harness.RunAsync);
 
-        result.StopReason.ShouldBe(AgentStopReason.Answered);
-        result.Text.ShouldBe("recovered");
-        LastResult(harness.Messages).ShouldContain("kaboom");
-        harness.Progress.Calls.ShouldHaveSingleItem().Failed.ShouldBeTrue();
-    }
-
-    [Test]
-    public async Task UnknownToolIsReportedToTheModel()
-    {
-        var harness = new Harness(10, Call("missing", ("value", "x")), Answer("ok"));
-
-        var result = await harness.RunAsync();
-
-        result.StopReason.ShouldBe(AgentStopReason.Answered);
-        LastResult(harness.Messages).ShouldBe("Unknown tool 'missing'.");
+        completed.ShouldBe(1);
     }
 
     [Test]
     public async Task StreamedTextUpdatesAreAccumulated()
     {
-        var messages = new List<ChatMessage> { new(ChatRole.User, "hi") };
+        var run = new AgentRun { Messages = [new ChatMessage(ChatRole.User, "hi")] };
 
-        var result = await AgentLoopRunner.RunAsync(
-            new AgentLoopRequest
-            {
-                Client = new SplitTextChatClient("hel", "lo"),
-                Messages = messages,
-                Progress = new AgentProgress(10)
-            },
-            CancellationToken.None);
+        await new AgentLoopRunner(new SplitTextChatClient("hel", "lo"), run, []).RunAsync(CancellationToken.None);
 
-        result.Text.ShouldBe("hello");
-        messages.Count.ShouldBe(2);
-        messages[1].Role.ShouldBe(ChatRole.Assistant);
+        run.Messages.Length.ShouldBe(2);
+        run.Messages[^1].Text.ShouldBe("hello");
     }
 
-    [Test]
-    public async Task ExemptToolsRunAfterTheBudgetIsSpent()
-    {
-        var harness = new Harness(
-            1,
-            Call("upload", ("value", "file")),
-            Call("upload", ("value", "file")),
-            Answer("sent"));
-        harness.Tool("upload", value => value, exemptFromTurnLimit: true);
-
-        var result = await harness.RunAsync();
-
-        result.RefusedCalls.ShouldBe(0);
-        harness.Progress.Calls.Count.ShouldBe(2);
-        harness.Progress.Calls.ShouldAllBe(call => call.Executed);
-        result.Text.ShouldBe("sent");
-    }
-
-    private static string LastResult(IReadOnlyList<ChatMessage> messages) =>
+    private static string LastResult(IEnumerable<ChatMessage> messages) =>
         messages.SelectMany(message => message.Contents)
             .OfType<FunctionResultContent>()
             .Last()
             .Result
             .ShouldBeOfType<string>();
 
-    private static ChatMessage Answer(string text) =>
-        new(ChatRole.Assistant, text);
+    private static ChatMessage Answer(string text) => new(ChatRole.Assistant, text);
 
     private static ChatMessage Call(string tool, params (string Key, object? Value)[] arguments) =>
         new(ChatRole.Assistant,
@@ -227,61 +331,76 @@ public class AgentLoopTests
                 arguments.ToDictionary(argument => argument.Key, argument => argument.Value))
         ]);
 
-    private static Func<string, string> Throws(Exception exception) =>
-        value => throw exception;
-
-    private sealed class Harness : IDisposable
+    private sealed class Harness
     {
+        private readonly ChatMessage[] _replies;
+        private readonly List<IAgentLoopHooks> _hooks = [];
         private readonly List<AgentTool> _tools = [];
 
-        public Harness(int maxTurns, params ChatMessage[] replies)
+        public Harness(params ChatMessage[] replies) => _replies = replies;
+
+        public ScriptedChatClient Client { get; } = new();
+
+        public AgentRun Run { get; } = new();
+
+        public void Tool(string name, Func<string, string> implementation) =>
+            _tools.Add(new AgentTool(AIFunctionFactory.Create(implementation, name)));
+
+        public void Add(IAgentLoopHooks hooks) => _hooks.Add(hooks);
+
+        public Task RunAsync()
         {
-            Progress = new AgentProgress(maxTurns);
-            Client = new ScriptedChatClient(replies);
+            var replies = _replies;
+            Client.Replies = replies;
+            Run.Messages = [new ChatMessage(ChatRole.User, "hi")];
+            Run.Tools = _tools;
+            return new AgentLoopRunner(Client, Run, _hooks).RunAsync(CancellationToken.None);
         }
+    }
 
-        public List<ChatMessage> Messages { get; } = [new(ChatRole.User, "hi")];
+    /// <summary>A hook made of delegates, so each test states only the point it cares about.</summary>
+    private sealed class Probe : IAgentLoopHooks
+    {
+        public Func<IReadOnlyAgentRun, AgentRequest, HookStep?>? Request { get; init; }
 
-        public AgentProgress Progress { get; }
+        public Func<IReadOnlyAgentRun, ChatResponse, HookStep?>? Response { get; init; }
 
-        public ScriptedChatClient Client { get; }
+        public Func<AgentToolCall, IReadOnlyAgentRun, HookStep?>? ToolStarting { get; init; }
 
-        public ISteeringSource? Steering { get; init; }
+        public Func<AgentToolCall, IReadOnlyAgentRun, HookStep?>? ToolCompleted { get; init; }
 
-        public Action<int>? OnRequest
-        {
-            get => Client.OnRequest;
-            set => Client.OnRequest = value;
-        }
+        public Func<IReadOnlyAgentRun, HookStep?>? TurnCompleted { get; init; }
 
-        public void Tool(string name, Func<string, string> implementation, bool exemptFromTurnLimit = false) =>
-            _tools.Add(new AgentTool(
-                AIFunctionFactory.Create(implementation, name), exemptFromTurnLimit));
+        public Func<IReadOnlyAgentRun, HookStep?>? RunCompleted { get; init; }
 
-        public Task<AgentLoopResult> RunAsync() =>
-            AgentLoopRunner.RunAsync(
-                new AgentLoopRequest
-                {
-                    Client = Client,
-                    Messages = Messages,
-                    Progress = Progress,
-                    Tools = _tools,
-                    Steering = Steering
-                },
-                CancellationToken.None);
+        public HookStep? OnRequest(IReadOnlyAgentRun run, AgentRequest request, CancellationToken ct) =>
+            Request?.Invoke(run, request);
 
-        public void Dispose() => Client.Dispose();
+        public HookStep? OnResponse(IReadOnlyAgentRun run, ChatResponse response, CancellationToken ct) =>
+            Response?.Invoke(run, response);
+
+        public HookStep? OnToolCallStarting(IReadOnlyAgentRun run, AgentToolCall call, CancellationToken ct) =>
+            ToolStarting?.Invoke(call, run);
+
+        public HookStep? OnToolCallCompleted(IReadOnlyAgentRun run, AgentToolCall call, CancellationToken ct) =>
+            ToolCompleted?.Invoke(call, run);
+
+        public HookStep? OnTurnCompleted(IReadOnlyAgentRun run, CancellationToken ct) =>
+            TurnCompleted?.Invoke(run);
+
+        public HookStep? OnRunCompleted(IReadOnlyAgentRun run, CancellationToken ct) =>
+            RunCompleted?.Invoke(run);
     }
 
     private sealed class ScriptedChatClient : IChatClient
     {
-        private readonly ChatMessage[] _replies;
         private int _index;
 
-        public ScriptedChatClient(params ChatMessage[] replies) => _replies = replies;
+        public ChatMessage[] Replies { get; set; } = [];
+
+        public Exception? Throw { get; set; }
 
         public List<IReadOnlyList<ChatMessage>> Requests { get; } = [];
-        public List<ChatOptions?> Options { get; } = [];
         public Action<int>? OnRequest { get; set; }
 
         public Task<ChatResponse> GetResponseAsync(
@@ -296,10 +415,12 @@ public class AgentLoopTests
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Requests.Add(messages.ToList());
-            Options.Add(options);
             OnRequest?.Invoke(Requests.Count);
 
-            var reply = _replies[Math.Min(_index++, _replies.Length - 1)];
+            if (Throw is not null)
+                throw Throw;
+
+            var reply = Replies[Math.Min(_index++, Replies.Length - 1)];
             foreach (var content in reply.Contents)
                 yield return new ChatResponseUpdate(ChatRole.Assistant, [content]);
 

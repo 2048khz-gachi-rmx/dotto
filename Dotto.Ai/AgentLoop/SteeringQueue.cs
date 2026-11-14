@@ -1,14 +1,13 @@
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.AI;
 
 namespace Dotto.Ai.AgentLoop;
 
 /// <summary>
-/// The default <see cref="ISteeringSource"/>: a thread-safe queue, because messages arrive from
-/// a gateway event handler while the run is executing on another thread.
+/// Messages that arrived while a run was in flight. The queue knows nothing about the loop: a
+/// steering hook drains it in <c>OnTurnCompleted</c> and appends what it finds.
 /// </summary>
-public sealed class SteeringQueue : ISteeringSource
+public sealed class SteeringQueue
 {
     private readonly ConcurrentQueue<ChatMessage> _pending = new();
 
@@ -24,6 +23,13 @@ public sealed class SteeringQueue : ISteeringSource
     public void EnqueueFrom(string authorName, string text) =>
         Enqueue(new ChatMessage(ChatRole.User, $"{authorName}: {text}"));
 
-    public bool TryTake([MaybeNullWhen(false)] out ChatMessage message) =>
-        _pending.TryDequeue(out message);
+    /// <summary>Everything waiting, in arrival order. Delivered as one batch, not one per turn.</summary>
+    public IReadOnlyList<ChatMessage> DrainAll()
+    {
+        var drained = new List<ChatMessage>();
+        while (_pending.TryDequeue(out var message))
+            drained.Add(message);
+
+        return drained;
+    }
 }

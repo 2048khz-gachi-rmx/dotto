@@ -1,0 +1,31 @@
+using System.Collections.Immutable;
+using Microsoft.Extensions.AI;
+
+namespace Dotto.Ai.AgentLoop;
+
+/// <summary>
+/// The run as a hook sees it before any of the point's steps have run: readable, never writable.
+/// A hook that needs to change something returns a <see cref="HookStep"/>, which receives the
+/// mutable <see cref="AgentRun"/>.
+/// <para>
+/// Read-only, not immutable: the values here are live. A background task that starts in the hook
+/// body must take what it needs before its first <c>await</c> — message objects are still mutable
+/// and <see cref="AgentRun.Options"/> is still a live object. The message <em>list</em> is a
+/// snapshot (see <see cref="AgentRun.Messages"/>), so iterating it later is safe.
+/// </para>
+/// </summary>
+public interface IReadOnlyAgentRun
+{
+    ImmutableArray<ChatMessage> Messages { get; }
+
+    IReadOnlyList<AgentTool> Tools { get; }
+
+    ChatOptions? Options { get; }
+
+    /// <summary>Requests made so far, counting the one this point belongs to.</summary>
+    int Turn { get; }
+
+    bool StopRequested { get; }
+
+    AgentStopReason? StopReason { get; }
+}
