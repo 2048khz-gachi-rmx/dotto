@@ -52,6 +52,7 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
                 // Lookup uses what this turn advertised, not the registry: a tool withheld by a
                 // hook must not be executable when the model asks for it anyway.
                 var tools = request.Tools;
+                request.Options.Tools = [.. tools.Select(tool => (AITool)tool.Function)];
 
                 // Reset after the request is built: input added here is already part of this
                 // request, so it must not also force another turn. Only later additions do.
@@ -96,6 +97,9 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
         }
         catch (Exception exception)
         {
+            if (exception is OperationCanceledException)
+                run.Stop(AgentStopReason.Cancelled);
+
             failure = exception;
         }
 
@@ -217,6 +221,7 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
                 null => string.Empty,
                 _ => value.ToString() ?? string.Empty
             };
+            call.TypedResult = value as IToolResult;
             call.Executed = true;
         }
         catch (OperationCanceledException)
@@ -227,11 +232,13 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
         catch (ToolFailureException failure)
         {
             call.Result = failure.Message;
+            call.TypedResult = new TextToolResult(failure.Message, Failed: true);
             call.Executed = true;
         }
         catch (Exception exception)
         {
             call.Result = $"Tool '{call.Name}' failed: {exception.Message}";
+            call.TypedResult = new TextToolResult(call.Result, Failed: true);
             call.Executed = true;
         }
     }

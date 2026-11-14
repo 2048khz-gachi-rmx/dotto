@@ -10,5 +10,8 @@ public enum AgentStopReason
     TurnLimit,
 
     /// <summary>The provider reported an error, or produced no assistant message at all.</summary>
-    ProviderError
+    ProviderError,
+
+    /// <summary>The caller cancelled the run. Any partial assistant message is kept.</summary>
+    Cancelled
 }

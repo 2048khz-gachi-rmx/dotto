@@ -25,5 +25,11 @@ public sealed class AgentToolCall(FunctionCallContent content, AgentTool? tool)
     /// <summary>The text the model reads. Written by the loop, or replaced by a hook.</summary>
     public string? Result { get; set; }
 
+    /// <summary>
+    /// The tool's typed outcome (<see cref="Dotto.Ai.Tools.IToolResult"/>) when it returned one,
+    /// so hooks can keep exit codes and streams that <see cref="Result"/> flattens to text.
+    /// </summary>
+    public object? TypedResult { get; internal set; }
+
     public bool Executed { get; internal set; }
 }

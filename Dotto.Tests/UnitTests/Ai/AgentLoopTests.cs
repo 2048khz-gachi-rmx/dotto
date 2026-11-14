@@ -325,6 +325,58 @@ public class AgentLoopTests
     }
 
     [Test]
+    public async Task RequestsAdvertiseTheToolsTheTurnAllows()
+    {
+        var harness = new Harness(Call("echo", ("value", "x")), Answer("done"));
+        harness.Tool("echo", value => value);
+
+        await harness.RunAsync();
+
+        harness.Client.Options.ShouldAllBe(options => options != null && options.Tools!.Count == 1);
+    }
+
+    [Test]
+    public async Task CancellationIsRecordedAndTheRunStillCompletes()
+    {
+        var harness = new Harness(Answer("never sent"));
+        harness.Client.Throw = new OperationCanceledException();
+        var completed = 0;
+        harness.Add(new Probe { RunCompleted = _ => Hook.Sync(_ => completed++) });
+
+        await Should.ThrowAsync<OperationCanceledException>(() => harness.RunAsync());
+
+        harness.Run.StopReason.ShouldBe(AgentStopReason.Cancelled);
+        completed.ShouldBe(1);
+    }
+
+    [Test]
+    public async Task HooksSeeTheToolsTypedResult()
+    {
+        var harness = new Harness(Call("run", ("command", "false")), Answer("done"));
+        harness.Tools.Add(new AgentTool(AIFunctionFactory.Create(
+            (string command) => new CommandToolResult("Exit code: 1", 1, string.Empty, "nope"),
+            new AIFunctionFactoryOptions
+            {
+                Name = "run",
+                MarshalResult = (value, _, _) => ValueTask.FromResult(value),
+                ExcludeResultSchema = true
+            })));
+        object? typed = null;
+        harness.Add(new Probe
+        {
+            ToolCompleted = (call, _) =>
+            {
+                typed = call.TypedResult;
+                return null;
+            }
+        });
+
+        await harness.RunAsync();
+
+        typed.ShouldBeOfType<CommandToolResult>().ExitCode.ShouldBe(1);
+    }
+
+    [Test]
     public async Task StopRequestedEndsTheRun()
     {
         var harness = new Harness(Answer("partial"), Answer("never"));
@@ -465,7 +517,7 @@ public class AgentLoopTests
     {
         private readonly ChatMessage[] _replies;
         private readonly List<IAgentLoopHooks> _hooks = [];
-        private readonly List<AgentTool> _tools = [];
+        public List<AgentTool> Tools { get; } = [];
 
         public Harness(params ChatMessage[] replies) => _replies = replies;
 
@@ -474,7 +526,7 @@ public class AgentLoopTests
         public AgentRun Run { get; } = new();
 
         public void Tool(string name, Func<string, string> implementation) =>
-            _tools.Add(new AgentTool(AIFunctionFactory.Create(implementation, name)));
+            Tools.Add(new AgentTool(AIFunctionFactory.Create(implementation, name)));
 
         public void Add(IAgentLoopHooks hooks) => _hooks.Add(hooks);
 
@@ -483,7 +535,7 @@ public class AgentLoopTests
             var replies = _replies;
             Client.Replies = replies;
             Run.Messages = [new ChatMessage(ChatRole.User, "hi")];
-            Run.Tools = _tools;
+            Run.Tools = Tools;
             return new AgentLoopRunner(Client, Run, _hooks).RunAsync(CancellationToken.None);
         }
     }
@@ -537,6 +589,8 @@ public class AgentLoopTests
         public Exception? Throw { get; set; }
 
         public List<IReadOnlyList<ChatMessage>> Requests { get; } = [];
+
+        public List<ChatOptions?> Options { get; } = [];
         public Action<int>? OnRequest { get; set; }
 
         public Task<ChatResponse> GetResponseAsync(
@@ -551,6 +605,7 @@ public class AgentLoopTests
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Requests.Add(messages.ToList());
+            Options.Add(options);
             OnRequest?.Invoke(Requests.Count);
 
             if (Throw is not null)

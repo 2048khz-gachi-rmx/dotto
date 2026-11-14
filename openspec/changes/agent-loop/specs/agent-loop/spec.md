@@ -210,15 +210,15 @@ message contains an error content.
 
 ### Requirement: Cancellation and Partial Turns
 
-Cancellation SHALL NOT be expressed as a stop reason. It SHALL propagate as
-`OperationCanceledException` after any partial assistant message produced by the cancelled request
-has been appended, so the partial turn is inspectable.
+A cancelled run SHALL be recorded as `Cancelled`, and `OperationCanceledException` SHALL still
+propagate to the caller after any partial assistant message produced by the cancelled request has
+been appended, so the partial turn is inspectable. `OnRunCompleted` SHALL still run.
 
 #### Scenario: A cancelled request keeps its partial turn
 
 - **WHEN** the provider is cancelled after streaming part of a response
-- **THEN** the streamed assistant text is appended to the conversation and the cancellation
-  exception propagates
+- **THEN** the streamed assistant text is appended, the stop reason becomes `Cancelled`, and the
+  cancellation exception propagates
 
 ### Requirement: Tool Execution Order
 
