@@ -22,6 +22,13 @@ public interface IReadOnlyAgentRun
 
     ChatOptions? Options { get; }
 
+    /// <summary>
+    /// Per-run features shared with tools, readable here and writable only through a
+    /// <see cref="HookStep"/>. A tool reaches the same instance by closing over the run when it is
+    /// built, which is why the invoker builds tools per run.
+    /// </summary>
+    IFeatureCollection Features { get; }
+
     /// <summary>Requests made so far, counting the one this point belongs to.</summary>
     int Turn { get; }
 

@@ -20,6 +20,14 @@ public sealed class AgentRun : IReadOnlyAgentRun
 
     public ChatOptions? Options { get; init; }
 
+    /// <summary>
+    /// The tool-to-hook channel. The invoker fills this before the run starts (a fork's restored
+    /// history, a budget's running total); the loop never looks inside it.
+    /// </summary>
+    public FeatureCollection Features { get; } = new();
+
+    IFeatureCollection IReadOnlyAgentRun.Features => Features;
+
     public int Turn { get; internal set; }
 
     /// <summary>Non-null once the run has been stopped; the first caller wins and it cannot be undone.</summary>

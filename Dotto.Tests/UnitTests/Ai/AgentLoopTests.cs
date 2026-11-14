@@ -283,6 +283,48 @@ public class AgentLoopTests
     }
 
     [Test]
+    public void FeaturesAreAddressableByType()
+    {
+        var features = new FeatureCollection();
+
+        features.Get<Remembered>().ShouldBeNull();
+        features.TryGet<Remembered>(out _).ShouldBeFalse();
+
+        features.Set(new Remembered("first"));
+        features.Get<Remembered>()!.Value.ShouldBe("first");
+
+        features.Set(new Remembered("second"));
+        features.Get<Remembered>()!.Value.ShouldBe("second");
+
+        features.Remove<Remembered>().ShouldBeTrue();
+        features.Remove<Remembered>().ShouldBeFalse();
+    }
+
+    [Test]
+    public async Task ToolsHandStateToHooksThroughRunFeatures()
+    {
+        var harness = new Harness(Call("remember", ("value", "fork")), Answer("done"));
+
+        // The tool reaches the run through its closure — no DI lookup, no ambient state.
+        harness.Tool("remember", value =>
+        {
+            harness.Run.Features.Set(new Remembered(value));
+            return value;
+        });
+
+        harness.Add(new Probe
+        {
+            Request = (run, _) => run.Features.TryGet<Remembered>(out var remembered)
+                ? Hook.Sync(mutable => mutable.Append(new ChatMessage(ChatRole.User, $"recall {remembered.Value}")))
+                : null
+        });
+
+        await harness.RunAsync();
+
+        harness.Client.Requests[1].ShouldContain(message => message.Text == "recall fork");
+    }
+
+    [Test]
     public async Task StopRequestedEndsTheRun()
     {
         var harness = new Harness(Answer("partial"), Answer("never"));
@@ -444,6 +486,12 @@ public class AgentLoopTests
             Run.Tools = _tools;
             return new AgentLoopRunner(Client, Run, _hooks).RunAsync(CancellationToken.None);
         }
+    }
+
+    /// <summary>Stands in for a feature such as a fork's restored history.</summary>
+    public sealed class Remembered(string value)
+    {
+        public string Value { get; } = value;
     }
 
     /// <summary>A hook made of delegates, so each test states only the point it cares about.</summary>
