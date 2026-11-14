@@ -2,20 +2,66 @@
 
 ## Purpose
 
-Gives each assistant run a short, model-readable overview file on the caller's persistent storage —
-what the session asked, what it answered, and what it ran — so a later run can discover earlier work
-without paying for the full conversation.
+Gives each assistant run a short session id, shown in the answer footer, and — once the overview
+writer lands — a model-readable overview file on the caller's persistent storage, so a later run can
+discover earlier work without paying for the full conversation.
+
+The id and footer requirements are implemented. The overview-file requirements below are the
+remaining half of this change; `tasks.md` §4 tracks them.
 
 ## ADDED Requirements
+
+### Requirement: Session ids are six characters, unique per author
+
+Every run SHALL receive a session id of exactly six base62 characters. Minting SHALL check the
+author's stored sessions and retry up to three times; a store that cannot answer, or three
+collisions, SHALL yield a fresh unverified id rather than fail the run, and an id known to be taken
+SHALL never be adopted. Uniqueness SHALL be per author.
+
+#### Scenario: Id shape
+- **WHEN** a run starts
+- **THEN** it receives an id of exactly six base62 characters
+
+#### Scenario: Id collision
+- **WHEN** a generated id is already used by that author
+- **THEN** generation retries with another id before the run proceeds
+
+#### Scenario: Collision check unavailable
+- **WHEN** the id store cannot be reached while checking
+- **THEN** the run proceeds with a fresh unverified id and is not failed by id generation
+
+#### Scenario: Every attempt collides
+- **WHEN** three generated ids in a row are already used by the author
+- **THEN** the run proceeds with a fresh unverified id rather than an id known to be taken
+
+#### Scenario: Same id under different authors
+- **WHEN** two authors' ids coincide
+- **THEN** each author's stored session and overview remain distinct
+
+### Requirement: The footer carries the session id
+
+The final message of a run SHALL include the run's six-character session id after the turn,
+duration and file count, and that id SHALL be the key of the run's stored history. It SHALL appear
+once, on both the normal and the overflow path, and the message SHALL still fit the channel limit.
+
+#### Scenario: Footer shows the id
+- **WHEN** a run produces an answer
+- **THEN** its footer ends with `· <id>` and the id is the run's stored-history key
+
+#### Scenario: Footer still fits
+- **WHEN** an answer overflows into an attachment
+- **THEN** the id appears once in the message and the attachment does not repeat it
+
+#### Scenario: Footer id is forkable
+- **WHEN** a later run forks the id shown in an earlier answer's footer
+- **THEN** it resolves to the earlier run's stored session, unless that row was refused as a duplicate
 
 ### Requirement: Every run that reaches the assistant leaves an overview
 
 Each run that reaches the assistant SHALL write exactly one overview file to the caller's session
 store before it is reported finished, whatever its outcome: answered, turn budget exhausted, tool
-failure, or exception. A run that ends in an exception after that point SHALL still produce an
-overview naming the outcome; a failure that happens before the assistant is entered (no session id
-exists yet) produces none. When the sandbox is disabled there is no session store, and no overview is
-written.
+failure, or exception. A failure before the assistant is entered writes none. When the sandbox is
+disabled there is no session store and no overview is written.
 
 #### Scenario: Successful run
 - **WHEN** a run produces an answer
@@ -39,9 +85,9 @@ written.
 
 ### Requirement: The overview is for discovery, not recall
 
-An overview SHALL contain the run's prompt, its complete answer, and one entry per tool call with the
-tool name plus clipped arguments and clipped output, each cut marked visibly. It SHALL NOT contain
-model reasoning, and SHALL state that the session's full history is not stored in the file.
+An overview SHALL contain the run's prompt, its complete answer, and one entry per tool call with
+the tool name plus clipped arguments and clipped output, each cut marked visibly. It SHALL NOT
+contain model reasoning, and SHALL state that the session's full history is not stored in the file.
 
 #### Scenario: Long answer
 - **WHEN** a run's answer exceeds the channel message limit
@@ -64,8 +110,7 @@ model reasoning, and SHALL state that the session's full history is not stored i
 
 The overview SHALL open with a header naming the session id, caller, channel, guild, UTC start time,
 duration, turn count, outcome, and any warnings, so a reader can decide from the first screen whether
-the session is relevant. For a run that was forked from another session, the header SHALL also name
-the source session id.
+the session is relevant. A run that forked another session SHALL also name its source.
 
 #### Scenario: Header fields
 - **WHEN** a run completes
@@ -80,34 +125,11 @@ the source session id.
 - **WHEN** a run was forked from session `ahs72k`
 - **THEN** its overview header names `ahs72k` as the source session
 
-### Requirement: Session ids are short and unique per author
-
-A session id SHALL be a six-character base62 string generated for each run and unique within the
-invoking author: generation SHALL retry when an id is already known to exist for that author, and
-SHALL never adopt an id known to be taken. That id SHALL be the one used in the overview filename,
-the stored-history key, and the run footer.
-
-#### Scenario: Id shape
-- **WHEN** a run starts
-- **THEN** it receives an id of exactly six base62 characters
-
-#### Scenario: Id collision
-- **WHEN** a generated id is already used by that author
-- **THEN** generation retries with another id before the run proceeds
-
-#### Scenario: Collision check unavailable
-- **WHEN** the id store cannot be reached while checking, or every attempt collides
-- **THEN** the run proceeds with a fresh unverified id and is not failed by id generation
-
-#### Scenario: Same id under different authors
-- **WHEN** two authors' ids coincide
-- **THEN** each author's overview and stored history remain distinct
-
 ### Requirement: Overview filenames sort chronologically
 
 Overview files SHALL be named `yyyy-mm-dd-hh.mm.ss-xxxxxx.md`, using the run's UTC start time and its
-session id — for example `2026-11-14-22.30.56-ahs72k.md`. Filename order SHALL therefore be age order,
-so retention and any listing the model does are already chronological.
+session id — for example `2026-11-14-22.30.56-ahs72k.md`. Filename order SHALL therefore be age
+order, so retention and any listing the model does are already chronological.
 
 #### Scenario: Filename format
 - **WHEN** a run starts at 2026-11-14 22:30:56 UTC with id `ahs72k`
@@ -168,19 +190,6 @@ index file. The sandbox SHALL provide a recursive text search for it.
 #### Scenario: Searching the store
 - **WHEN** the model searches for a topic
 - **THEN** a recursive text search is available in the sandbox
-
-### Requirement: The footer carries the session id
-
-The final message of a run SHALL include the run's session id, and that id SHALL be the one in its
-overview filename, so a later run reading channel history can open precisely the right overview.
-
-#### Scenario: Footer id resolves
-- **WHEN** a run's footer shows a session id
-- **THEN** an overview with that id exists in the caller's store unless it has been pruned
-
-#### Scenario: Footer still fits
-- **WHEN** an answer overflows into an attachment
-- **THEN** the id appears once and the message still fits the channel limit
 
 ### Requirement: Writing an overview never breaks a run
 

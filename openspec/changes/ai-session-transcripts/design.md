@@ -2,48 +2,39 @@
 
 ## Context
 
-See `proposal.md` — Why. This revision keeps the overview-file idea but demotes it from "transcript"
-to "index", and adds a second, much larger store: the real conversation, in PostgreSQL.
+See `proposal.md` — Why. This revision is written against the owned agent loop specified in
+`openspec/changes/agent-loop/`: the loop keeps **one** mutable message list per run, and app-specific
+behaviour arrives as hooks rather than as wrapped chat clients. Everything below hangs off that.
 
-Constraints that shape the design:
-
-- `/storage` is per-caller and persistent. `Sandbox.InitializeAsync` creates
-  `<StorageBasePath>/<callerId>` and chmods it `0777` (`Dotto.Ai/Sandbox/Sandbox.cs:74-111`);
-  `EnsureStartedAsync` binds it as `/storage` (`Sandbox.cs:131`). Storage exists before the container
-  starts, and may exist even when the container never does.
-- `ChatAssistant.Invoke` assigns the session id after resolving settings
-  (`Dotto.Ai/Agents/ChatAssistant/ChatAssistant.cs:31`), prepends the rendered prompt as
-  `ChatRole.System` to `context.Messages` (`ChatAssistant.cs:51-53`) and hands that same list to
-  `agent.RunAsync` (`ChatAssistant.cs:56-59`). `GenerateSessionId` (`ChatAssistant.cs:110-115`)
-  currently produces `{callerId}_{yyyyMMdd_HHmmss}_{sequence}`.
-- `context.Messages` is **not** the transcript. The agent framework copies it and accumulates its own
-  list, so only a client below the framework sees the whole conversation.
-- `AiAgentFactory.BuildAgent` (static) stacks `FunctionInvokingChatClient(new TurnTrackerChatClient(...))`
-  and passes it to `ChatClientAgent` with `UseProvidedChatClientAsIs` (`Dotto.Ai/Agents/IAiAgentFactory.cs:125-146`).
-  `TurnTrackerChatClient` (`Dotto.Ai/Agents/Base/TurnTrackerChatClient.cs`) is a
-  `DelegatingChatClient` overriding `GetResponseAsync` and `GetStreamingResponseAsync` — it is the
-  proof that a delegating client can observe exactly what the provider is sent. The in-flight
-  `ai-run-steering` change uses the same seam; it lives on another branch and is not visible here, so
-  this design depends on the seam, not on that code.
-- Tools are discovered from a static list, `ToolClasses = [typeof(DiscordTools), typeof(TerminalTools)]`
-  (`IAiAgentFactory.cs:48`), and resolved from DI (`IAiAgentFactory.cs:159-200`). A new tool class
-  must be added there and registered scoped.
-- `ToolCall.ArgumentPreview` is capped at 120 characters
-  (`Dotto.Ai/Agents/Base/AgentProgress.cs:16`, applied by `Preview` at `AgentProgress.cs:223`); the full arguments exist only inside
-  `AIFunctionArguments` for the duration of the call.
-- The chat client sends the system prompt inside the message list, so stored history will begin with
-  the old system message unless it is replaced on restore.
+- `AgentLoopRunner` (`Dotto.Ai/AgentLoop/AgentLoopRunner.cs`) owns a single `AgentRun.Messages`
+  array. It appends each response and each tool-result message itself; nothing rebuilds history per
+  iteration. `IAgentLoopHooks` has bodies that observe `IReadOnlyAgentRun` and `HookStep`s that
+  mutate it; bodies run first, then steps, both in registration order
+  (`Dotto.Ai/AgentLoop/IAgentLoopHooks.cs`).
+- `ChatAssistant.Invoke` (`Dotto.Ai/Agents/ChatAssistant/ChatAssistant.cs`) resolves settings,
+  assigns `context.SessionId`, initializes the sandbox, renders the system prompt into
+  `context.Messages`, mints the short session id, creates a new `AgentRun` from that list, sets
+  `SessionForkFeature` on `run.Features`, builds tools per run, and registers hooks in this order:
+  `BudgetHooks`, `ForkHooks`, `SteeringHooks`, `SessionHistoryHooks`.
+- `AgentLoopRunner.RunAsync` always runs `OnRunCompleted` with `CancellationToken.None` after the
+  try/catch, so a writer there sees answered, failed, hook-failed and cancelled runs alike.
+- `ChatAssistant` currently has **two** ids. `context.SessionId` is the older
+  `{callerId}_{yyyyMMdd_HHmmss}_{seq}` value, used for sandbox/container naming and log lines. The
+  six-character id from `SessionIds.MintAsync` is minted separately and is the one stored with the
+  session and returned as `ChatAssistantResponse.SessionId`. Only the short id is durable and
+  user-visible; the sandbox id stays out of the specs.
+- The chat client sends the system prompt inside the message list, so stored history begins with
+  the old system message unless it is dropped on restore.
 - The DB is de facto mandatory: `AddDatabase` returns early on a null connection string
-  (`Dotto.Database/DependencyInjection.cs:9-15`), but bootstrap always calls `MigrateDatabase`, which
-  resolves `DottoDbContext` (`DependencyInjection.cs:20-28`). There is no "no database" deployment to
-  design around.
+  (`Dotto.Database/DependencyInjection.cs`), but bootstrap always calls `MigrateDatabase`, which
+  resolves `DottoDbContext`. There is no "no database" deployment to design around.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- Two stores with one writer each: an overview file written by the host, and a history row written at
-  run end — neither on the answer's critical path.
+- Two stores with one writer each: an overview file (planned) written by the host, and a history row
+  written at run end — neither on the answer's critical path.
 - Overviews cheap enough to read casually; history faithful enough to replay.
 - A fork that is well-defined at the message level: the model gets one valid conversation, not a
   concatenation of two.
@@ -55,101 +46,37 @@ Constraints that shape the design:
   storage; forks duplicating history is accepted.
 - Reasoning fidelity across providers.
 - Deduplicating shared prefixes between a session and the session it forked from.
+- Browsing stored sessions: the model learns an id from an answer footer, not from a listing.
 
 ## Decisions
 
-### The overview is an index, not a transcript
-
-The file holds the prompt, the complete answer, and one entry per tool call with the name and
-clipped arguments/output plus a visible `[truncated]` marker. It holds no reasoning, no full tool
-output, and a line saying the full conversation is not stored there. Purpose is discovery: a later
-run decides *whether* a session is relevant, then forks it to retrieve the actual context.
-
-Rejected: the previous "faithful transcript" design. Faithfulness duplicates the database in a
-second format, and the model that needs the detail can fork instead of paging a 1 MiB file. The
-cost is that the overview cannot answer "what exactly did that command print" — accepted, and the
-fork path covers it.
-
-Clipping constants live in the renderer (800 chars of arguments, 2000 chars of output per call) and
-are not configurable: they are presentation, while the budget is operational. The 800-character
-arguments need a source that does not exist yet — `ToolCall.ArgumentPreview` is 120 characters and
-holds only the first non-empty argument, whitespace collapsed (`AgentProgress.cs:16`,
-`TurnLimitedAIFunction.cs:74-91`) — so `ToolCall` gains an `Arguments` field with the complete text,
-captured where the call is recorded. The field is the `AIFunctionArguments` bag serialized as a JSON
-object — the same values `TurnLimitedAIFunction` already receives — so the clip slices text rather
-than a `ToString()` of a dictionary. Activity lines and the transcript keep using the preview.
-
-### Store layout and mount topology
-
-```
-<StorageBasePath>/<callerId>/.dotto/            → /storage/.dotto            (rw)
-<StorageBasePath>/<callerId>/.dotto/sessions/   → /storage/.dotto/sessions   (ro)
-```
-
-Both are created in `Sandbox.InitializeAsync` with explicit modes: `0777` for `.dotto`, `0755` for
-`sessions`. The sandbox runs as the non-root `dotto` user (`sandbox-image/Dockerfile:27`) while the
-bot is root, which is why the existing storage directory is already chmodded `0777`
-(`Sandbox.cs:94-97`); a `0755` `.dotto` would let the model read the store but not keep notes beside
-it. Both are bind mounts, so `rmdir`/`rm -rf` fails `EBUSY`; `.dotto` stays writable for those notes. The overview writer creates the two directories itself when they are missing, so a
-run whose sandbox initialization failed still produces an overview.
-
-Rejected: a single read-only `.dotto` (safe, but forecloses per-caller notes for no gain); a
-read-only bind per file (impossible — the source does not exist when the container starts).
-
 ### Ids: six base62 characters, unique per author
 
-`Sessions/SessionIdGenerator` draws six characters from `0-9A-Za-z` with
-`RandomNumberGenerator.GetInt32(62)`, then checks (a) the author's overview directory for a matching
-filename and (b) `ISessionHistoryStore.ExistsAsync(authorId, id)`. Up to 8 attempts; the birthday
-probability for thousands of sessions over 62^6 ≈ 5.7·10^10 values is negligible.
+`SessionIds` (`Dotto.Ai/Agents/Base/SessionIds.cs`) draws six characters from `0-9A-Za-z` with
+`RandomNumberGenerator.GetInt32(62)`. `MintAsync(store, authorId, ct)` checks
+`ISessionHistoryStore.ExistsAsync` and retries, three attempts in total. A store that throws (anything
+except `OperationCanceledException`), or three collisions in a row, yields a **fresh unverified id**
+rather than failing the run; an id known to be taken is never adopted. `62^6 ≈ 5.7·10^10` values makes
+collisions negligible, and the store refuses to overwrite, so the fallback's only cost is that the
+session may not be storable.
 
-A duplicate is never adopted: if the check keeps colliding, or the history store is unreachable while
-checking, the generator logs and returns a *fresh unverified* id rather than an id known to be taken,
-and the run-end upsert treats a unique violation as "log and skip" — it never overwrites another
-session's row (see Write timing below for how a retry distinguishes its own row). Because generation runs as the first statement of the invocation, a failing id store
-must also degrade to "unverified id", never to a failed run.
+Uniqueness is per author, not global: `(AuthorId, SessionId)` is the key, and a duplicate is only
+meaningful for the same author. The id needs no abbreviation in a footer.
 
-Uniqueness is per author, so the id is no longer a globally safe filesystem key:
-`Sandbox.PrepareIpcDirectory` builds the socket directory as `<IpcBasePath>/<sessionId>`
-(`Sandbox.cs:306-308`), which two callers can now collide on. The directory becomes
-`<callerId>-<sessionId>`. `SandboxIpcSweeper` needs no change: it deletes by age and never parses
-the directory name.
+Rejected: keeping the timestamped id — it leaks the caller id into the footer and duplicates the
+timestamp the footer already implies, while six characters need no compression.
 
-The id is generated as the **first** statement of `ChatAssistant.Invoke`, before settings resolution
-and sandbox initialization, so the command handler can name the overview even when the run throws
-early. `GenerateSessionId` is deleted. `Sandbox` already uses the id in the container name
-(`sandbox-{meta.SessionId}-{RandomHex(4)}`, `Sandbox.cs:125`), which is valid for base62.
+### Where the id enters the answer
 
-Rejected: keeping the timestamped id — it leaks the caller id into the filename and duplicates the
-timestamp the filename already carries, while six characters need no abbreviation in the footer.
-Uniqueness is now per author, not global.
-
-### Filenames and retention
-
-`yyyy-mm-dd-hh.mm.ss-xxxxxx.md` in UTC, e.g. `2026-11-14-22.30.56-ahs72k.md`. Year first, so lexical
-order is chronological order and listing the store is a usable index. Retention enumerates the
-store, filters to files matching the filename pattern, sorts by name, and deletes oldest-first until
-`sum(size + 16 KiB) ≤ SessionStoreBytes` (default 1 MiB) — never the file just written, never a file
-outside `sessions/`, never recursing. Writes are `temp → File.Move` under a per-caller semaphore, so
-a reader never sees a partial file and two concurrent runs from one caller cannot prune each other's
-fresh file.
-
-Rejected: `dd-mm-yyyy`, the owner's first sketch (name order stops being chronological, so retention
-and any listing would have to fall back to mtime for no benefit); pruning by count only (unbounded
-bytes).
-
-### Where the overview is written
-
-`AiCommandHandler.Invoke` (`Dotto.Discord/CommandHandlers/Ai/AiCommandHandler.cs:28-85`) owns both
-outcomes, holds the prompt (`userRequest`), the full answer (`response.Response`, before
-`AgentRunMessage` truncates it), the progress record and the caller/session ids. It writes in a
-`finally` after `sandbox.DisposeAsync()`, with `CancellationToken.None` and a bounded timeout; every
-exception is logged and swallowed. Writing through `SandboxOptions.StorageBasePath` rather than
-`Sandbox.Metadata` keeps it working when initialization failed.
-
-Rejected: writing inside `ChatAssistant.Invoke` (misses handler-level failures such as attachment
-materialization); writing from the command module (only gains the Discord message id, which channel
-history already carries).
+`ChatAssistant.Invoke` mints the id inside the run's `try` block, after settings resolution,
+sandbox initialization and prompt rendering, stores it in `ChatAssistantResponse.SessionId`, and
+constructs `SessionHistoryHooks` with it. Both command
+modules pass `response.SessionId` to `AgentRunMessage.Compose(..., sessionId, ...)`, which passes it
+to `AgentProgress.FormatFooter(turns, duration, fileCount, sessionId)`. The footer appends
+` · <id>` after the turn/duration/file counts; six characters need no abbreviation, so the previous
+"abbreviate the long id" rule is dropped. It is part of the footer on both the normal and overflow
+paths — `BuildExcerpt` keeps it and `answer.txt` does not duplicate it — so the id appears exactly
+once in the sent message.
 
 ### Database shape
 
@@ -161,235 +88,239 @@ public record SessionHistory
     public required string SessionId { get; init; }   // 6 chars
     public required string Data { get; init; }        // JSON document, jsonb
     public required DateTime CreatedOn { get; init; }
-    public DateTime UpdatedOn { get; set; }
 }
 ```
 
-Composite key `(AuthorId, SessionId)`, `SessionId` `varchar(6)`, `Data` required and mapped
-`jsonb`; Npgsql's TOAST moves large values out of line and compresses them, so a multi-hundred-KB
-row is fine. `CreatedOn`/`UpdatedOn` are the only additions to the requested
-`authorId | sessionId | data`: diagnostics for a table with no deletion path, fed by
-`IDateTimeProvider`. No index beyond the primary key — every read is by full key.
+Composite key `(AuthorId, SessionId)`, `SessionId` `varchar(6)`, `Data` `jsonb`, `CreatedOn`
+`timestamptz` (`Dotto.Database/Configuration/SessionHistoryConfiguration.cs`; table
+`SessionHistories`). The migration is `20261114203220_AddSessionHistories`, generated from
+`Dotto.Database` and applied by `MigrateDatabase` at boot. Npgsql's TOAST moves large values out of
+line and compresses them, so a multi-hundred-KB row is fine. No index beyond the primary key —
+every read is by full key. There is deliberately no `UpdatedOn`: the row has one writer and no
+update path other than a retry of the same run.
 
-Stored JSON is versioned:
+### Save semantics: insert, replace only this run's own row
 
-```json
-{ "version": 1, "sessionId": "ahs72k", "createdOn": "2026-11-14T22:30:56Z",
-  "messages": [
-    { "role": "user", "text": "…" },
-    { "role": "assistant", "text": "", "toolCalls": [
-        { "callId": "call_1", "name": "ExecuteCommand", "arguments": "{\"command\":\"…\"}" } ] },
-    { "role": "tool", "callId": "call_1", "name": "ExecuteCommand", "text": "stdout:\n…" },
-    { "role": "assistant", "text": "final answer", "reasoning": "…" } ] }
-```
+`SessionHistoryStore.SaveAsync` adds the row and calls `SaveChangesAsync`. On a PostgreSQL unique
+violation it detaches the failed entity and asks whether a row with the same `(AuthorId, SessionId)`
+and the **same `CreatedOn`** exists. If it does, this is the same run retrying, and only the `Data`
+column is updated; otherwise the write is logged and returns `false`, leaving the existing row
+untouched. `CreatedOn` is captured just before the loop starts (`createdAt` after minting), so it
+identifies the run attempt.
 
-`arguments` is stored as the raw provider string, not a parsed object, so a replay cannot drift by
-re-serialization. Reasoning is an optional string per assistant message (`null` when absent).
+Why not an unconditional upsert: a duplicate id is a session that minted the same six characters,
+not a new version of the existing one. Overwriting would silently destroy a session; refusing costs
+only the new run's history. The store reports the refusal through `false`; `SessionHistoryHooks`
+does not turn it into an exception.
 
-**Write timing:** once per run, at the end, as an upsert that only touches the row it wrote:
-`(AuthorId, SessionId)` is updated when the stored `createdOn` equals this run's start time (a
-retried write of the same run) and the write is otherwise skipped and logged — a row left by an
-earlier run is never overwritten. Not per request: every request is a superset of the last, so
-per-request writes would multiply the table for nothing.
-A run that throws still writes what the recorder observed. Failure is logged, never thrown.
+### Serialization: MEAI's converter, same-model only
 
-**No garbage collection.** Row count and bytes grow without bound, one row per run. Explicitly a
-non-goal; deleting rows would break forks of old sessions, and the owner asked for context relief,
-not storage relief.
+`SessionHistorySerializer` serializes `List<ChatMessage>` with
+`AIJsonUtilities.DefaultOptions` and reads it back with the same options — the shape MEAI already
+uses for its messages, so roles, text, contents, tool calls (name, call id, argument text) and
+`FunctionResultContent` text survive. The loop writes tool results as strings
+(`new FunctionResultContent(call.CallId, call.Result ?? string.Empty)`), so result text is what is
+stored and restored.
 
-### Capturing the real history
+Provider-specific data does not survive: `RawRepresentation` and `AdditionalProperties` are not
+part of that contract. A restored session is therefore promised to be same-model only; under a
+different model the provider may reject signed reasoning or unknown blocks, and that rejection
+happens on the next model request rather than inside `ForkSession`.
 
-`Sessions/SessionHistoryRecorder` (scoped) holds the last list sent and the last response's
-messages. `Sessions/SessionHistoryChatClient` is a `DelegatingChatClient` inserted **inside**
-`TurnTrackerChatClient`, i.e. closest to the provider:
+Rejected: a custom versioned document. It would duplicate MEAI's schema, lose block types the
+serializer already round-trips, and drift from the provider's wire shape — the thing a replay must
+resemble.
 
-```
-FunctionInvokingChatClient( TurnTrackerChatClient( SessionHistoryChatClient( provider ) ) )
-```
+### Write timing: once, at run end, on every outcome
 
-That position is what makes it see the framework's accumulated list rather than
-`ChatAssistantContext.Messages`. Each `GetResponseAsync`/`GetStreamingResponseAsync` call records the
-final outgoing list (the substituted one, after a fork) and appends the response's messages, so at
-run end the document is *last request list + final response messages*. `ChatAssistant` builds and
-upserts the document in its `finally`.
+`SessionHistoryHooks.OnRunCompleted` snapshots `run.Messages`, serializes it, and returns a step that
+awaits `SaveAsync`. `AgentLoopRunner` calls `OnRunCompleted` even after cancellation and with a
+non-cancelled token, so an answered, failed or cancelled run all write what they had. The hook writes
+nothing when the run has no assistant message — a run that never reached the assistant has nothing
+worth restoring. Store exceptions are caught and logged: the answer already exists, and a failed
+write must not turn a good run into a crash.
 
-`ai-run-steering` adds a second client at the same seam. The full stack, innermost last, is:
+One row per run, not per request: the final list is the whole conversation (after a fork, the
+notice carries the text of what was replaced), so per-request writes would multiply the table for
+nothing. The hook is the right owner because the loop, not `ChatAssistant`, holds the authoritative
+list and knows how the run ended.
 
-```
-FunctionInvokingChatClient(
-    SteeringChatClient(            // appends pending steering messages
-        TurnTrackerChatClient(     // counts the turn
-            SessionHistoryChatClient(   // records what actually goes out
-                provider))))
-```
+### Layering: interface and implementation in `Dotto.Application`
 
-The recorder is innermost so it sees the request the provider sees: the forked prefix, the steering
-appended after the fork notice, and the turn count both other clients agree on. Both changes edit
-the same static `BuildAgent` signature (`Dotto.Ai/Agents/IAiAgentFactory.cs`), which currently takes
-no `IServiceProvider`; whichever lands second must add its accessor as an explicit parameter rather
-than reaching for DI inside the static.
+`ISessionHistoryStore` lives in `Dotto.Application/Abstractions/Ai/ISessionHistoryStore.cs`
+(`ExistsAsync`, `LoadAsync`, `SaveAsync`), and `SessionHistoryStore` in
+`Dotto.Application/Configuration/SessionHistoryStore.cs`, registered scoped at
+`Dotto.Application/DependencyInjection.cs:46`. The entity is in `Dotto.Domain`, the EF configuration
+and migration in `Dotto.Database`, and `Dotto.Ai` consumes only the interface.
 
-The notice excludes two things: the fork exchange, and any steering envelope. `SteeringChatClient`
-sits above the recorder and re-appends the run's pending steering to every request, so the recorded
-list contains it — including it in the notice would duplicate it on the next request. Steering that
-arrived before a fork therefore appears after the notice, exactly once, the same place steering that
-arrives afterwards appears; the notice describes what the run did, not what was said to it.
+`Dotto.Database` cannot reference the Application interface (the dependency goes the other way), so
+the implementation cannot sit beside the EF configuration. `Dotto.Application` already references
+Database and owns `ConfigurationOverrideStore`, so this is the same shape. The payload is opaque to
+the store — the AI layer owns the JSON, the store owns the row. Because the database is required at
+startup, the service is registered unconditionally; a store failure surfaces as a failed
+`ForkSession` result or a logged history-write failure, not a missing service.
 
-Consequences: history contains the run's own system prompt (overviews do not), tool calls with the
-provider's call ids and full argument text, tool results, and the final answer. A run cut off by the
-framework's iteration cap may end with a tool call whose result never arrived — valid to store, and
-restore drops that trailing call because no provider would accept the request.
+### Fork state: a concrete per-run object on `Features`
 
-Rejected: reconstructing from `AgentProgress` (no reasoning, no call ids, clips arguments); reading
-`context.Messages` after `RunAsync` (the framework does not write back into it).
+`SessionForkFeature` (`Dotto.Ai/Agents/Hooks/SessionForkFeature.cs`) is a class, not an interface,
+set on `AgentRun.Features` by `ChatAssistant` before tools are built. It holds `PendingSessionId`,
+`PendingMessages` (the restored conversation verbatim, including its stored system message),
+`Explanation`, and `AppliedSessionId`; `HasPending`/`HasForked` expose the states and `MarkApplied()`
+records the source, clears the pending request, and keeps `AppliedSessionId` for the (planned)
+overview header.
 
-### Layering: an interface in `Dotto.Application`, not a DbContext in `Dotto.Ai`
+The feature is the tool-to-hook channel the loop already provides: the tool runs with no ambient
+scope and no access to the run, and the hook runs later in the same run. Naming it as a concrete
+class matches the loop's `Features` API (`Get<T>()`/`Set`); there is no `ISessionForkFeature`.
 
-Facts: `Dotto.Ai/Dotto.Ai.csproj` references `Dotto.Application` (plus `Dotto.Common` and
-`Dotto.Downloader.Contracts`); `Dotto.Application/Dotto.Application.csproj` references
-`Dotto.Database` and `Dotto.Domain`. So `Dotto.Ai` **already** sees `DottoDbContext` transitively,
-and `AiCommandHandler` injects it directly. The constraint the request assumed does not exist
-mechanically — it is a layering choice.
+### The tool: built per run, DB-only, validates before parking
 
-Chosen: `ISessionHistoryStore` in `Dotto.Application/Abstractions/Ai/ISessionHistoryStore.cs`
-(`GetAsync`, `ExistsAsync`, `UpsertAsync`), implemented by
-`Dotto.Application/InternalServices/Ai/SessionHistoryStore.cs` with `DottoDbContext` injected —
-the same shape as `ConfigurationOverrideStore`
-(`Dotto.Application/Configuration/ConfigurationOverrideStore.cs:10-14`). Entity in `Dotto.Domain`,
-EF configuration and migration in `Dotto.Database`, registered scoped in
-`AddApplication().ConfigureConfiguration`. `Dotto.Ai` consumes only the interface, which is already
-a dependency direction it has (`IInteractionConfiguration`).
+`ForkSessionTool.Create(feature, store, authorId)` builds the function with
+`AIFunctionFactory.Create(method, instance, new AIFunctionFactoryOptions { Name = "ForkSession",
+ExcludeResultSchema = true })`. It is not attribute-discovered and not added to `ToolClasses`, so it
+is not subject to the sandbox gate and exists when `Ai:Sandbox:Enabled` is false — it is database
+backed, not process backed. `IAiAgentFactory.BuildTools(AgentRun run, ulong authorId)` appends it
+when the run carries a `SessionForkFeature` and an `ISessionHistoryStore` resolves.
 
-Rejected: `Dotto.Ai` using `DottoDbContext` directly (compiles today, but puts Npgsql and EF in the
-agent library, makes fork/replay tests need Testcontainers, and lets the AI layer's storage bleed
-into unrelated features). Also rejected: interface in `Dotto.Ai` implemented in `Dotto.Application` —
-that requires `Dotto.Application → Dotto.Ai`, i.e. a cycle.
+Validation order: already forked (refuse) → already pending (refuse) → trim and require exactly six
+characters (no store call) → `LoadAsync(authorId, id)` → null means unknown → `TryDeserialize`
+failure means unreadable. Only then does it park the messages and explanation.
 
-Because the database is required at startup, the store is registered unconditionally; a store failure
-surfaces as a failed `ForkSession` result or a logged history-write failure, not a missing service.
+Every failure **returns a model-readable string** and changes nothing; the run continues. That is
+deliberate: a failed fork is an outcome the model can react to, not a crashed tool, and the loop
+would turn a thrown exception into result text anyway.
 
-### Fork mechanics
+Loading and deserializing at tool time is also deliberate: a fork that cannot be replayed fails
+before the model is told anything, and the `OnRequest` step becomes pure allocation that cannot
+fail.
 
-1. **Tool call.** `Sessions/ForkSessionTools` (scoped, added to `ToolClasses` and
-   `ConfigureChatAssistant`) validates: non-empty id, no fork already pending or applied, row exists
-   for `context.CallerId`. The running session needs no exclusion check — its row is written at run
-   end, so its own id cannot resolve. It then **loads and converts** the row into a
-   replayable `ChatMessage` list and stores `ForkRequest(SessionId, Explanation, Prepared)` in the
-   scoped `SessionForkState`, together with the accepted session id, so the run-end overview header
-   can name the session this run was forked from. Loading at tool time is deliberate: a fork that
-   cannot be replayed fails before the model is told anything, and the request-time substitution
-   becomes pure, allocation-only code that cannot fail. It returns "Fork applied; the context is replaced on the next model
-   request." Failures throw `ToolFailureException`, which `TurnLimitedAIFunction` already records as a
-   failed result.
-2. **Substitution.** On the next request the client sees `SessionForkState` with a prepared list and
-   no applied prefix. It builds:
-   `current system message (if any) + prepared history + fork notice`,
-   caches it as `AppliedPrefix`, remembers the `FunctionCallContent.CallId` of the `ForkSession` call,
-   and sends that instead of the outgoing list. On later requests it sends
-   `AppliedPrefix + messages after the matching tool result`, so the framework's rebuilt history is
-   ignored while new work (tool calls, tool results, steering) survives. If the anchor call id is
-   missing from a later list, it sends the prefix alone and logs — degraded but valid.
-3. **One fork per run.** A second `ForkSession` returns a failure. This keeps the substitution
-   single-shot and makes "which context am I in" unambiguous.
-4. **Last-turn fork.** If the model forks and the run ends without another request, nothing is
-   substituted and the fork has no effect. The tool description asks it to fork only when continuing
-   is the goal, and the overview still records the call.
+### Applying the fork at `OnRequest` of the next turn
 
-Rejected: replacing inside `FunctionInvokingChatClient` (not ours to modify, and its list is
-rebuilt each iteration); having the tool mutate `ChatAssistantContext.Messages` (the framework has
-already copied it, so the mutation is invisible); keeping the fork exchange (assistant call + result)
-after the notice (valid, but leaves a tool call referencing a session the model no longer needs).
+The tool only parks. The swap happens in `ForkHooks.OnRequest`, whose step calls
+`run.ReplaceMessages(...)` and `feature.MarkApplied()`. Deferring is what makes the result a valid
+conversation: the tool runs in the middle of a turn whose assistant message (the `ForkSession` call)
+and tool-result message are already in `run.Messages`. Swapping there would leave a dangling call
+and a notice in the wrong place. At `OnRequest` the whole list is replaced, including that exchange —
+which is what "fork" means.
 
-### Wholesale replacement, except the system prompt
+The splice order is:
 
-The plan deliberately does **not** replace everything. The first message stays the **current** run's
-system prompt; only messages after it are replaced. Reason: the prompt advertises the current tool
-list (fixed when the agent was built), the current UTC time, caller, channel, notes and per-scope
-overrides. Installing the forked session's prompt would advertise tools this run does not have (the
-model would call them and get "unknown tool"), and stale time/caller/scope data would contradict the
-run it is actually serving. The stored history's leading system message(s) are therefore replaced on
-restore rather than replayed.
+1. the current run's system message, if it has one;
+2. the restored messages, except that a stored **leading** system message is dropped
+   (a later system message in stored history is part of what the provider originally saw and is
+   kept);
+3. a trailing assistant message that requests tools is dropped, because in a stored session that can
+   only be a batch whose results never arrived (a cancellation mid-batch), and no provider accepts a
+   request ending in a call with no result;
+4. the fork notice.
 
-Keeping the current prompt also keeps the request prefix byte-identical to the run's earlier requests
-when the continuation happens the same day, in the same guild, under the same caller name, so the
-provider's prefix cache still hits.
+### One shot — no anchors, no re-application
 
-Rejected alternative: replace everything including the old system prompt. It causes exactly the
-failure above, and the model's tool schema (`ChatOptions.Tools`) would still be the current one, so
-the prompt would lie about the tools.
+Because the loop owns one list, after `ReplaceMessages` the restored conversation **is** the run's
+conversation. Later turns append to it; nothing rebuilds it and nothing needs to re-apply the fork.
+There is no applied-prefix cache, no `ForkSession` call-id anchor, no splicing of "everything after
+the tool result". Messages produced after the fork (tool calls, tool results, steering) follow the
+notice naturally because they are appended after it.
 
-### Fork notice content
+The one visible consequence: if the run ends immediately after the tool call — no further request —
+`OnRequest` never runs, so nothing is replaced. The tool result remains in the conversation and the
+answer is unaffected; its text says the swap happens at the start of the next turn, and the
+description steers the model to fork when continuing.
 
-Rendered from the current invocation's messages (everything after the current system prompt, up to
-but excluding the fork exchange and any steering envelope):
+### Hook order: fork before steering
 
-```xml
-<system>
-A fresh invocation has been forked into this session with explanation: {{ Explanation }}.
-New messages preceding this invocation:
-<message user="alice"><content>trim the video from last night</content></message>
-<tool_call name="ExecuteCommand"><arguments>ffprobe …</arguments></tool_call>
-<tool_result name="ExecuteCommand">stdout: …</tool_result>
-</system>
-```
+`ChatAssistant` registers `BudgetHooks`, `ForkHooks`, `SteeringHooks`, `SessionHistoryHooks`. At the
+request where a fork is pending, `ForkHooks`' step replaces the conversation and `SteeringHooks`' step
+then appends whatever it drains — so a steering message drained on that same request survives the
+swap and lands after the notice. Registered the other way round, steering would append first and the
+fork would discard it. Steering delivered earlier in the run is part of the replaced messages; its
+text appears in the notice, exactly once, and is not appended again.
 
-Built with `XElement`, so content is escaped. `Sessions/HistoryXml.cs` provides the element builders
-(`Message`, `Simple`) and `AiCommandHandler.BuildSimpleHistoryElement`
-(`AiCommandHandler.cs:345`) delegates to it, so the initial history and the notice use one renderer.
-Tool arguments and results inside the notice are clipped like the overview, because they are text
-here, not protocol structure. No reasoning. Appended as a **user-role** message whose text is the
-`<system>` envelope: the session's system prompt is the first message and must stay that way
-(`ai-run-observability` pins the session shape), so a mid-run system message would change the shape
-both this change and `ai-run-steering` depend on. The envelope text carries the framing.
+`BudgetHooks` is first so it observes the pre-mutation conversation and counts the turn; the history
+hook is last because it must see the finished run.
 
 ### Restore is verbatim
 
-The stored document is not a source to be re-rendered — it is the request the provider was about to
-receive, saved. Restore emits the stored messages in order with two and only two edits:
+The stored document is not a source to be re-rendered — it is the run's message list, saved. Restore
+emits the stored messages in order with two and only two edits: the stored leading system message is
+replaced by the current run's system prompt, and a trailing assistant message whose tool calls have
+no results is dropped. Reasoning, tool-call arguments, call ids, block types and message boundaries
+are replayed exactly as recorded: no merging of same-role messages, no stripping unknown blocks, no
+clipping. Anything that needed a rewrite would mean the write captured something the provider never
+accepted.
 
-1. The stored leading system message is replaced by the current run's system prompt (see above).
-2. A *trailing* assistant message whose tool calls have no results is dropped: had a new turn been
-   made there and then, the framework would have sent calls the provider rejects, so that message is
-   the only thing that cannot be replayed as-is.
+If the document does not parse, or contains no messages, the fork fails in the tool and the run keeps
+its context. The notice's listing is a summary, not the restored conversation; the conversation itself
+is never clipped.
 
-Reasoning, tool arguments, call ids, block types and message boundaries are replayed exactly as
-recorded: no merging of same-role messages, no stripping of unknown blocks, no clipping. Anything
-that needed a rewrite would mean the recorder captured something the provider never accepted.
-
-If the document does not parse, or nothing remains after the system prompt is replaced, the fork
-fails as a whole and the run keeps its context.
-
-*Alternatives:* re-render from a normalised form (strip reasoning, merge roles, drop orphaned pairs).
-Every one of those rewrites changes the state the model was actually in mid-conversation, which is
-exactly what a save-restore must not do.
-
-**Caveat, recorded as a risk rather than handled:** signed reasoning (Anthropic-style thinking
-blocks) is only valid for the provider and model that produced it. Because `AiSettings` is per-scope,
-a fork can run under a different model than the session was recorded with; the provider then rejects
+*Caveat, recorded as a risk rather than handled:* signed reasoning (Anthropic-style thinking blocks)
+is only valid for the provider and model that produced it. Because `AiSettings` is per-scope, a fork
+can run under a different model than the session was recorded with, and the provider then rejects
 the restored request. That rejection happens on the next model request, not inside the tool call, so
 the visible failure is a failed run rather than a failed tool result.
 
-### Authorization, accounting, configuration, prompt
+### Fork notice content
 
-- **Authorization**: the tool reads `ContextAccessor.Current.CallerId`; the query always includes
-  `authorId`, so another author's id looks nonexistent (no distinct "forbidden" answer). No guild or
-  channel check — the data belongs to the author, and ids are shown publicly in footers. That
-  exposure is a recorded risk, not a policy.
-- **Turn accounting**: unchanged. `TurnTrackerChatClient` counts requests above the substitution
-  client, so a forked history never spends the current run's budget and the footer reports only this
-  run's turns.
-- **Configuration**: `Ai:Sandbox:SessionStoreBytes` (1 MiB) and
-  `Ai:Sandbox:SessionOverviewMaxBytes` (256 KiB per overview, truncating output with a marker) in
-  `Dotto.Bot/appsettings.json`. Under `Ai:Sandbox` because the store is instance-wide storage, next
-  to `StorageQuotaMb`; under `Ai:ChatAssistant` it would imply per-guild retention of one shared
-  directory.
-- **Footer**: `AgentProgress.FormatFooter(turns, duration, fileCount, sessionId)` renders
-  `-# 6 turns · 41s · 2 file(s) · ahs72k`. Six characters need no abbreviation, so the previous
-  "abbreviate the long id" rule is dropped.
-- **Prompt**: one paragraph inside `{% if ToolsEnabled %}` next to the `/storage/` notes
-  (`Dotto.Ai/Resources/ChatAssistant.liquid:28-29`): location, filename scheme, that it is an
-  abbreviated overview with the full conversation elsewhere, that old files are pruned, and that the
-  footer id names the file.
+A **user-role** message holding a `<system>` envelope (the session's system prompt stays first and
+unchanged; a mid-conversation system message would change the session shape `ai-run-observability`
+pins). Built with `XElement`, so content is escaped:
+
+```xml
+<system>
+  <note>The conversation was replaced with stored session ahs72k at the user's request.</note>
+  <replaced>
+    <message role="user">trim the video from last night</message>
+    <message role="assistant">I'll start by probing the file.</message>
+  </replaced>
+  <explanation>…</explanation>
+</system>
+```
+
+The listing walks the messages being replaced, keeps those with non-blank text, renders each as
+`<message role="…">text</message>`, and stops once the accumulated listing reaches 4000 characters
+(appending a truncation marker). Tool-only messages have no text and are skipped; reasoning is never
+read. `<explanation>` is added only when one was supplied. The notice is appended **after** the
+restored history because it describes the messages the fork replaced.
+
+### Current system prompt wins over the forked one
+
+The first message stays the **current** run's system prompt; only the messages after it are replaced.
+Reason: the prompt advertises the current tool list (fixed when the run's tools were built), the
+current UTC time, caller, channel, notes and per-scope overrides. Installing the forked session's
+prompt would advertise tools this run does not have and stale caller/scope data. This is the one
+deliberate exception to wholesale replacement.
+
+Rejected alternative: replace everything including the old system prompt. The model's tool schema
+(`AgentRequest.Tools`) is still the current one, so the prompt would lie about the tools.
+
+### Authorization and accounting
+
+- **Authorization**: the tool resolves by `(authorId, sessionId)` where `authorId` comes from the
+  invoking run (passed to `BuildTools` from `context.CallerId`). Another author's id is
+  indistinguishable from a nonexistent one — no distinct "forbidden" answer, and no guild or channel
+  check, because the conversation belongs to its author.
+- **Turn accounting**: unchanged. `BudgetHooks` counts requests in the current run only; restored
+  history is messages, not turns, so a fork never spends the current budget and the footer reports
+  only this run's turns.
+
+### The planned overview store
+
+The file half is not implemented. When it lands it follows the shape below; the requirements in
+`specs/ai-session-transcripts/spec.md` describe the target.
+
+```
+<StorageBasePath>/<callerId>/.dotto/            → /storage/.dotto            (rw)
+<StorageBasePath>/<callerId>/.dotto/sessions/   → /storage/.dotto/sessions   (ro)
+```
+
+`yyyy-mm-dd-hh.mm.ss-xxxxxx.md` in UTC, so name order is age order; retention deletes oldest-first
+until `sum(size + 16 KiB) ≤ SessionStoreBytes` (default 1 MiB), touching only files matching the
+pattern and never the file just written. Writes are `temp → File.Move` behind a per-caller
+semaphore. The writer creates the directories itself, so a run whose sandbox initialization failed
+still produces an overview, and is called from the command handler's `finally` on success and
+exception. Clipping constants (800 chars of arguments, 2000 of output per call) are presentation,
+not settings; only the budget and per-file cap are configuration. The prompt gains one paragraph
+inside `{% if ToolsEnabled %}` next to the `/storage/` notes, and the image gains `ripgrep`.
 
 ## Risks / Trade-offs
 
@@ -398,31 +329,35 @@ the visible failure is a failed run rather than a failed tool result.
 - [The database holds full conversations, including secrets that appeared in tool output, per author
   across guilds, with no deletion path] → same trust boundary as the runs themselves (the bot's own
   database, one operator), documented as a non-goal; a manual `DELETE` remains possible.
-- [A fork can run under a different model than the session was recorded with] → signed reasoning
-  and provider-specific blocks may be rejected; the fork fails visibly and the run keeps its
-  context. Same-model restore is the promise, not cross-model restore.
+- [A fork can run under a different model than the session was recorded with] → provider-specific
+  raw data and signed reasoning may be rejected; the run fails visibly and keeps no partial context.
+  Same-model restore is the promise, not cross-model restore.
 - [Forking destroys the current run's work] → the tool description, the spec and the notice all say
   so; one fork per run; the fork only happens if the model asks for it.
-- [Overview and DB diverge] → accepted: pruning an overview leaves the row forkable, and deleting a
-  row is assumed to be deliberate; the model only knows an id it saw in a footer or a filename.
+- [A run that forks with no further request sees no effect] → the tool result says the replacement
+  happens at the start of the next turn; the description steers the model to fork when continuing.
+- [Without overview files a session can only be forked from an id the model saw in a footer] →
+  accepted for now; browsing sessions is the remaining half of this change, cross-linked from
+  `agent-loop` task 0.3.
 - [Fork growth: each fork copies its source's history] → accepted, no deduplication. A chain of
   forks stores the whole prefix at every link.
-- [`dd-mm-yyyy` was rejected for the filenames] → `yyyy-mm-dd` keeps name order chronological, so
-  retention sorts by name and any listing the model does is already ordered.
-- [A run that forks with no further request sees no effect] → the tool result says the replacement
-  happens on the next request; the description steers the model to fork when continuing.
-- [History capture retains a second reference to the message list] → only references to content the
-  framework already holds; serialization happens once, at run end.
-- [A run cut off by the iteration cap ends with a tool call that has no result] → restore drops that
-  trailing call, because no provider accepts the resulting request; the rest of the session resumes.
+- [Two ids exist per run] → the short id is the durable, user-visible key; the sandbox id is an
+  internal name (container, IPC directory, env label) and never appears in the answer. A future
+  cleanup may collapse them, but nothing in this change depends on the sandbox id.
+- [A run cancelled while a tool batch is running ends with a tool call that has no result] → restore
+  drops that trailing call, because no provider accepts the resulting request; the rest of the
+  session resumes.
 - [The session in progress is not in the store until it ends] → forking it resolves as unknown, and a
-  hard process death leaves nothing to fork; the row is written at run end, on both outcomes.
+  hard process death leaves nothing to fork; the row is written at run end, on every outcome.
+- [Overview and DB may diverge] → accepted once overviews exist: pruning an overview leaves the row
+  forkable, and deleting a row leaves its overview readable.
 
 ## Migration Plan
 
-1. `dotnet ef migrations add AddSessionHistories -s ../../Dotto.Bot` from `Dotto.Database` (per
-   `Dotto.Database/README.md`); it runs automatically through `MigrateDatabase` at startup.
-2. Deploy order: sandbox image (it gains `ripgrep`) → bot. The new table is created on boot; overview
-   directories appear on the first run.
-3. Rollback: revert code and `dotnet ef database update <previous migration>`; leftover overviews are
-   inert and can be deleted by hand, leftover rows are unread by the old code.
+1. `AddSessionHistories` is already generated and committed
+   (`Dotto.Database/Migrations/20261114203220_AddSessionHistories.*`); it runs automatically through
+   `MigrateDatabase` at startup.
+2. Deploy the bot: the new table is created on boot, and runs start storing history immediately.
+3. Rollback: revert the code and `dotnet ef database update <previous migration>`; leftover rows are
+   unread by the old code.
+4. When the overview work lands, deploy order becomes sandbox image (adds `ripgrep`) → bot.
