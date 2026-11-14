@@ -236,8 +236,10 @@ public class AgentLoopTests
 
         queue.Count.ShouldBe(0);
         harness.Run.Turn.ShouldBe(2);
-        harness.Client.Requests[1].ShouldContain(message => message.Text == "alice: first");
-        harness.Client.Requests[1].ShouldContain(message => message.Text == "bob: second");
+        harness.Client.Requests[1].ShouldContain(
+            message => message.Text!.Contains("alice") && message.Text.Contains("first"));
+        harness.Client.Requests[1].ShouldContain(
+            message => message.Text!.Contains("bob") && message.Text.Contains("second"));
     }
 
     [Test]

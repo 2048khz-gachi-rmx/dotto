@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Xml.Linq;
 using Microsoft.Extensions.AI;
 
 namespace Dotto.Ai.AgentLoop;
@@ -19,9 +20,18 @@ public sealed class SteeringQueue
         _pending.Enqueue(message);
     }
 
-    /// <summary>Convenience for the common case: a participant's text, attributed in the text itself.</summary>
+    /// <summary>
+    /// Convenience for the common case: a participant's message, framed the way the rest of the
+    /// conversation frames history (<see cref="ChatRole.User"/> holding a system envelope with an
+    /// attributed message), so a steered run reads it as a late-arriving turn input rather than as
+    /// a new instruction block.
+    /// </summary>
     public void EnqueueFrom(string authorName, string text) =>
-        Enqueue(new ChatMessage(ChatRole.User, $"{authorName}: {text}"));
+        Enqueue(new ChatMessage(ChatRole.User, new XElement(
+            "system",
+            new XElement("message",
+                new XAttribute("user", authorName),
+                new XElement("content", text))).ToString()));
 
     /// <summary>Everything waiting, in arrival order. Delivered as one batch, not one per turn.</summary>
     public IReadOnlyList<ChatMessage> DrainAll()

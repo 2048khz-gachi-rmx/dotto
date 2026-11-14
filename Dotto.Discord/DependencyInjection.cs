@@ -4,6 +4,7 @@ using Dotto.Discord.CommandHandlers.Compress;
 using Dotto.Discord.CommandHandlers.Config;
 using Dotto.Discord.CommandHandlers.Download;
 using Dotto.Discord.CommandHandlers.Flags;
+using Dotto.Discord.Commands.Ai;
 using Dotto.Discord.Commands.Compress;
 using Dotto.Discord.Commands.Download;
 using Dotto.Discord.Services;
@@ -42,6 +43,7 @@ public static class DependencyInjection
 
     private static void AddMessageListeners(this IServiceCollection services)
     {
+        services.AddScoped<AiSteeringProcessor>();
         services.AddScoped<MessageUrlDownload>();
         services.AddScoped<MessageDownloadReactionProcessor>();
         services.AddScoped<MessageDownloadExecutor>();

@@ -1,7 +1,10 @@
-﻿using Dotto.Ai.Agents.Base;
+﻿using Dotto.Ai.AgentLoop;
+using Dotto.Ai.Agents.Base;
+using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
+using Dotto.Application.Abstractions.Ai;
 using Dotto.Application.Configuration;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -16,7 +19,9 @@ public class ChatAssistant(
     ILogger<ChatAssistant> logger,
     IPromptProvider promptProvider,
     ISandbox sandbox,
-    IAiAgentFactory agentFactory)
+    IAiAgentFactory agentFactory,
+    ISessionHistoryStore sessionStore,
+    SteeringRegistry steering)
 {
     private const string NoAnswerText =
         "The run stopped before producing an answer — it ran out of turns. Try a narrower request.";
@@ -52,13 +57,40 @@ public class ChatAssistant(
             if (systemPrompt != null)
                 context.Messages.Insert(0, new ChatMessage(ChatRole.System, systemPrompt));
 
-            var agent = agentFactory.CreateAgent(settings);
-            var response = await agent.RunAsync(
-                context.Messages,
-                cancellationToken: cancellationToken);
+            var sessionId = await SessionIds.MintAsync(sessionStore, context.CallerId, cancellationToken);
+            var createdAt = DateTime.UtcNow;
 
-            var finalMessage = response.Messages.Last();
-            var text = finalMessage.Text;
+            var run = new AgentRun
+            {
+                Messages = [.. context.Messages],
+                Options = new ChatOptions()
+            };
+
+            var fork = new SessionForkFeature();
+            run.Features.Set(fork);
+
+            var queue = new SteeringQueue();
+            using var steeringRegistration = steering.Register(context.ChannelId, queue);
+
+            run.Tools = agentFactory.BuildTools(run, context.CallerId);
+
+            // A caller that passed no progress record still gets the turn budget; it is just not
+            // visible to anyone.
+            var progress = context.Progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns);
+
+            IAgentLoopHooks[] hooks =
+            [
+                new BudgetHooks(() => progress),
+                new SteeringHooks(queue),
+                new ForkHooks(fork),
+                new SessionHistoryHooks(sessionStore, context.CallerId, sessionId, createdAt)
+            ];
+
+            await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)
+                .RunAsync(cancellationToken);
+
+            var finalMessage = run.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant);
+            var text = finalMessage?.Text;
 
             // A run can only end this way if the framework stopped invoking tools mid-call (its
             // iteration cap) or a provider returned a call without content. Say so instead of
@@ -68,13 +100,14 @@ public class ChatAssistant(
                 logger.LogWarning(
                     "Session {SessionId} ended without answer text (final contents: {Contents})",
                     context.SessionId,
-                    string.Join(", ", finalMessage.Contents.Select(content => content.GetType().Name)));
+                    string.Join(", ", finalMessage?.Contents.Select(content => content.GetType().Name) ?? []));
                 text = NoAnswerText;
             }
 
             var assistantResponse = new ChatAssistantResponse()
             {
                 Response = text,
+                SessionId = sessionId,
                 Attachments = context.Attachments
             };
 

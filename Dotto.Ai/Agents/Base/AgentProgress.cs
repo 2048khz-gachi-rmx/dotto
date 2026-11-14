@@ -281,13 +281,19 @@ public sealed class AgentProgress(int maxTurns)
         return builder.ToString();
     }
 
-    public static string FormatFooter(int turns, TimeSpan duration, int fileCount) =>
-        string.Create(
+    public static string FormatFooter(
+        int turns, TimeSpan duration, int fileCount, string? sessionId = null)
+    {
+        var footer = string.Create(
             CultureInfo.InvariantCulture,
             $"-# {turns} turns · {Math.Round(duration.TotalSeconds)}s · {fileCount} file(s)");
 
-    public string BuildFooter(TimeSpan duration, int fileCount) =>
-        FormatFooter(Turns, duration, fileCount);
+        // The id has to be in the answer for the model to ever be able to fork the session.
+        return sessionId is null ? footer : $"{footer} · {sessionId}";
+    }
+
+    public string BuildFooter(TimeSpan duration, int fileCount, string? sessionId = null) =>
+        FormatFooter(Turns, duration, fileCount, sessionId);
 
     private static string? SelectWarning(int turn, int maxTurns)
     {

@@ -1,6 +1,8 @@
 ﻿using Docker.DotNet;
 using Docker.DotNet.Models;
 using Dotto.Ai;
+using System.Runtime.CompilerServices;
+using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Agents;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
@@ -9,7 +11,6 @@ using Dotto.Application.Abstractions.Factories;
 using Dotto.Application.Abstractions.MediaProcessing;
 using Dotto.Application.Configuration;
 using Dotto.Tests.Mocks;
-using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -86,10 +87,17 @@ public class SandboxDisabledTests
         var (provider, storageBase, chatClient) = BuildProvider(sandboxEnabled: false);
         try
         {
-            var agent = provider.GetRequiredService<IAiAgentFactory>()
-                .CreateAgent(provider.GetRequiredService<IOptions<AiSettings>>().Value);
+            var factory = provider.GetRequiredService<IAiAgentFactory>();
+            var run = new AgentRun
+            {
+                Messages = [new ChatMessage(ChatRole.User, "hello")],
+                Options = new ChatOptions()
+            };
+            run.Tools = factory.BuildTools(run, authorId: 1);
 
-            await agent.RunAsync([new ChatMessage(ChatRole.User, "hello")]);
+            var settings = provider.GetRequiredService<IOptions<AiSettings>>().Value;
+            await new AgentLoopRunner(factory.CreateChatClient(settings), run, [])
+                .RunAsync(CancellationToken.None);
 
             // This is exactly what the model is offered: no tools at all.
             (chatClient.LastOptions?.Tools?.Count ?? 0).ShouldBe(0);
@@ -119,10 +127,17 @@ public class SandboxDisabledTests
                     GuildId = 3
                 });
 
-            var agent = provider.GetRequiredService<IAiAgentFactory>()
-                .CreateAgent(provider.GetRequiredService<IOptions<AiSettings>>().Value);
+            var factory = provider.GetRequiredService<IAiAgentFactory>();
+            var run = new AgentRun
+            {
+                Messages = [new ChatMessage(ChatRole.User, "hello")],
+                Options = new ChatOptions()
+            };
+            run.Tools = factory.BuildTools(run, authorId: 1);
 
-            await agent.RunAsync([new ChatMessage(ChatRole.User, "hello")]);
+            var settings = provider.GetRequiredService<IOptions<AiSettings>>().Value;
+            await new AgentLoopRunner(factory.CreateChatClient(settings), run, [])
+                .RunAsync(CancellationToken.None);
 
             var tools = chatClient.LastOptions?.Tools;
             tools.ShouldNotBeNull();
@@ -308,11 +323,17 @@ public class SandboxDisabledTests
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
         }
 
-        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
-            CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("Streaming is not used by the assistant.");
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            LastOptions = options;
+            foreach (var update in new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")).ToChatResponseUpdates())
+                yield return update;
+
+            await Task.CompletedTask;
+        }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;
 

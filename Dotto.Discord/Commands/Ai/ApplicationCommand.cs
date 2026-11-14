@@ -106,6 +106,7 @@ public class ApplicationCommand(
             settings.ChatAssistant.TranscriptTurns,
             response.Duration,
             response.Attachments.Count,
+            response.SessionId,
             promptLine,
             s3Atts);
 

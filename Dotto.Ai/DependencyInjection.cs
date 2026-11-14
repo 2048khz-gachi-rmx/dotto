@@ -2,6 +2,7 @@ using Docker.DotNet;
 using Dotto.Ai.Agents;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
@@ -27,6 +28,9 @@ public static class DependencyInjection
             new ConfigurationOptionSchema("Ai:Sandbox", typeof(SandboxOptions)));
 
         services.AddScoped<ContextAccessor>();
+
+        // Singleton: a gateway event runs in its own scope and must find the run in flight.
+        services.AddSingleton<SteeringRegistry>();
         RegisterPromptTemplates(services);
         ConfigureChatAssistant(services);
         RegisterSandboxOptions(services);
