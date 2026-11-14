@@ -114,6 +114,21 @@ public class SteeringRegistryTests
     }
 
     [Test]
+    public void EveryRunInTheChannelReceivesTheMessage()
+    {
+        var registry = new SteeringRegistry();
+        var first = new SteeringQueue();
+        var second = new SteeringQueue();
+        using var a = registry.Register(1, first);
+        using var b = registry.Register(1, second);
+
+        registry.TrySteer(1, "alice", "hi").ShouldBeTrue();
+
+        first.Count.ShouldBe(1);
+        second.Count.ShouldBe(1);
+    }
+
+    [Test]
     public void AnOlderRunDoesNotUnregisterANewerOne()
     {
         var registry = new SteeringRegistry();

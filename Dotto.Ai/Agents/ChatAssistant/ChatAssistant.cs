@@ -53,7 +53,8 @@ public class ChatAssistant(
 
         try
         {
-            var systemPrompt = await BuildSystemPromptAsync(context, options.Enabled, cancellationToken);
+            var systemPrompt = await BuildSystemPromptAsync(
+                context, options.Enabled, settings.ChatAssistant.Steering.Enabled, cancellationToken);
             if (systemPrompt != null)
                 context.Messages.Insert(0, new ChatMessage(ChatRole.System, systemPrompt));
 
@@ -70,7 +71,10 @@ public class ChatAssistant(
             run.Features.Set(fork);
 
             var queue = new SteeringQueue();
-            using var steeringRegistration = steering.Register(context.ChannelId, queue);
+            var steeringEnabled = settings.ChatAssistant.Steering.Enabled;
+            using var steeringRegistration = steeringEnabled
+                ? steering.Register(context.ChannelId, queue)
+                : null;
 
             run.Tools = agentFactory.BuildTools(run, context.CallerId);
 
@@ -81,13 +85,16 @@ public class ChatAssistant(
             // Order matters: the fork replaces the conversation, so its step must run before
             // steering appends what arrived during the run — otherwise a drained message is
             // thrown away by the swap.
-            IAgentLoopHooks[] hooks =
-            [
+            var hooks = new List<IAgentLoopHooks>
+            {
                 new BudgetHooks(() => progress),
-                new ForkHooks(fork),
-                new SteeringHooks(queue),
-                new SessionHistoryHooks(sessionStore, context.CallerId, sessionId, createdAt, logger)
-            ];
+                new ForkHooks(fork)
+            };
+
+            if (steeringEnabled)
+                hooks.Add(new SteeringHooks(queue));
+
+            hooks.Add(new SessionHistoryHooks(sessionStore, context.CallerId, sessionId, createdAt, logger));
 
             await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)
                 .RunAsync(cancellationToken);
@@ -150,9 +157,9 @@ public class ChatAssistant(
     }
 
     private async Task<string?> BuildSystemPromptAsync(
-        ChatAssistantContext context, bool sandboxEnabled, CancellationToken ct)
+        ChatAssistantContext context, bool sandboxEnabled, bool steeringEnabled, CancellationToken ct)
     {
-        var renderContext = BuildTemplateContext(context, sandboxEnabled);
+        var renderContext = BuildTemplateContext(context, sandboxEnabled, steeringEnabled);
         var prompt = await promptProvider.RenderAsync(
             DependencyInjection.ChatAssistantPromptKey, renderContext, ct);
 
@@ -169,7 +176,7 @@ public class ChatAssistant(
     }
 
     internal static Dictionary<string, object> BuildTemplateContext(
-        ChatAssistantContext context, bool sandboxEnabled)
+        ChatAssistantContext context, bool sandboxEnabled, bool steeringEnabled = false)
     {
         return new()
         {
@@ -180,7 +187,8 @@ public class ChatAssistant(
             ["UtcTime"] = DateTime.UtcNow,
             ["Notes"] = context.Notes,
 
-            ["ToolsEnabled"] = sandboxEnabled
+            ["ToolsEnabled"] = sandboxEnabled,
+            ["SteeringEnabled"] = steeringEnabled
         };
     }
 }

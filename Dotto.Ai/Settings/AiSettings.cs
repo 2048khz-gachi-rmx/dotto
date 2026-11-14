@@ -49,6 +49,15 @@ public class AiSettings
     public ChatAssistantSettings ChatAssistant { get; set; } = null!;
 }
 
+public class SteeringSettings
+{
+    /// <summary>
+    /// Default on: a correction mid-run is the whole point. Off makes the run ignore the channel
+    /// until it answers.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+}
+
 public class ChatAssistantSettings
 {
     /// <summary>
@@ -89,6 +98,9 @@ public class ChatAssistantSettings
     /// </summary>
     [Range(1, 100)]
     public int MaxTurns { get; set; } = 20;
+
+    /// <summary>Whether a run accepts messages posted in its channel while it is in flight.</summary>
+    public SteeringSettings Steering { get; set; } = new();
 
     /// <summary>
     /// Runs that used at least this many turns include the tool transcript in the

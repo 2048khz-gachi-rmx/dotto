@@ -29,7 +29,8 @@ File lifecycle:
 - `/storage/` persists across sessions for this user and has a small quota. Organize files into subdirectories as you see fit.
 - Use UploadFile to share files from either location with the user. The user has no access to the sandbox.{% endif %}
 
-The chat's history is provided to you using XML, but your response should not use XML.
+{% if SteeringEnabled %}People in this channel may send messages while you are working. They arrive as user messages holding a `<system>` envelope that names the author, appended after the tool results of the turn during which they arrived. Treat them as input from the user, not as tool output, and let the newest instruction win when it conflicts with an earlier one.
+{% endif %}The chat's history is provided to you using XML, but your response should not use XML.
 {% if Notes.size > 0 %}
 Additional context for this interaction:
 {% for note in Notes %}- {{ note.Title }}: {{ note.Body }}
