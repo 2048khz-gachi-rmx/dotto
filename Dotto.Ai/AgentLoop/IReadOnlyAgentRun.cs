@@ -25,7 +25,8 @@ public interface IReadOnlyAgentRun
     /// <summary>Requests made so far, counting the one this point belongs to.</summary>
     int Turn { get; }
 
-    bool StopRequested { get; }
-
+    /// <summary>Non-null once the run has been stopped by a hook or by the loop.</summary>
     AgentStopReason? StopReason { get; }
+
+    bool StopRequested => StopReason is not null;
 }

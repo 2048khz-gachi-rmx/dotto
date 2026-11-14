@@ -219,11 +219,7 @@ public class AgentLoopTests
         var harness = new Harness(Answer("early"), Answer("late"));
         harness.Add(new Probe
         {
-            TurnCompleted = _ => Hook.Sync(run =>
-            {
-                foreach (var steered in queue.DrainAll())
-                    run.Append(steered);
-            })
+            TurnCompleted = _ => Hook.Sync(run => run.InjectRange(queue.DrainAll()))
         });
         harness.Client.OnRequest = count =>
         {
@@ -253,16 +249,76 @@ public class AgentLoopTests
         var harness = new Harness(Answer("partial"), Answer("never"));
         harness.Add(new Probe
         {
-            TurnCompleted = _ => Hook.Sync(run =>
-            {
-                run.StopReason = AgentStopReason.TurnLimit;
-                run.StopRequested = true;
-            })
+            TurnCompleted = _ => Hook.Sync(run => run.Stop(AgentStopReason.TurnLimit))
         });
 
         await harness.RunAsync();
 
         harness.Client.Requests.Count.ShouldBe(1);
+        harness.Run.StopReason.ShouldBe(AgentStopReason.TurnLimit);
+    }
+
+    [Test]
+    public async Task AToolWithheldForTheTurnIsNotExecutable()
+    {
+        var harness = new Harness(Call("echo", ("value", "hi")), Answer("ok"));
+        var invocations = 0;
+        harness.Tool("echo", value =>
+        {
+            invocations++;
+            return value;
+        });
+        harness.Add(new Probe
+        {
+            // Withholds every tool for this request, as a spent budget does.
+            Request = (_, request) => Hook.Sync(_ => request.Tools = [])
+        });
+
+        await harness.RunAsync();
+
+        invocations.ShouldBe(0);
+        LastResult(harness.Run.Messages).ShouldBe("Unknown tool 'echo'.");
+    }
+
+    [Test]
+    public async Task SteeringSurvivesACompactingHookInTheSameTurn()
+    {
+        var harness = new Harness(Answer("early"), Answer("late"));
+        harness.Add(new Probe
+        {
+            TurnCompleted = _ => Hook.Sync(run =>
+            {
+                if (run.Turn != 1)
+                    return;
+
+                // Compaction shrinks history; an injected message must still keep the loop alive.
+                run.ReplaceMessages([new ChatMessage(ChatRole.System, "summary")]);
+                run.Inject(new ChatMessage(ChatRole.User, "alice: still here"));
+            })
+        });
+
+        await harness.RunAsync();
+
+        harness.Run.Turn.ShouldBe(2);
+        harness.Client.Requests.Count.ShouldBe(2);
+        harness.Client.Requests[1].ShouldContain(message => message.Text == "alice: still here");
+    }
+
+    [Test]
+    public async Task TheFirstStopReasonWins()
+    {
+        var harness = new Harness(Answer("hello"));
+        harness.Add(new Probe
+        {
+            TurnCompleted = _ => Hook.Sync(run => run.Stop(AgentStopReason.TurnLimit))
+        });
+        harness.Add(new Probe
+        {
+            TurnCompleted = _ => Hook.Sync(run => run.Stop(AgentStopReason.Answered))
+        });
+
+        await harness.RunAsync();
+
         harness.Run.StopReason.ShouldBe(AgentStopReason.TurnLimit);
     }
 

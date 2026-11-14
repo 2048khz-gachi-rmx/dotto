@@ -15,6 +15,12 @@ namespace Dotto.Ai.AgentLoop;
 /// A step may rely on every earlier step and on every hook's body, never on a later step: a body
 /// that awaits another hook's step deadlocks, because the bodies all run before the steps do.
 /// </para>
+/// <para>
+/// A step receives only the run. Per-point payloads (<see cref="AgentRequest"/>,
+/// <see cref="AgentToolCall"/>) are captured by the body's closure and mutated in its step —
+/// <see cref="Hook.Sync"/> cannot reach them. Treat the payload as read-only in the body for the
+/// same reason the run is: later bodies are promised the state as it entered the point.
+/// </para>
 /// </summary>
 public interface IAgentLoopHooks
 {

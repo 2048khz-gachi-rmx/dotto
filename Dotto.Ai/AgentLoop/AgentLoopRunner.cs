@@ -40,21 +40,25 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
 
                 if (run.Turn >= HardTurnLimit)
                 {
-                    run.StopReason ??= AgentStopReason.TurnLimit;
+                    run.Stop(AgentStopReason.TurnLimit);
                     break;
                 }
 
                 run.Turn++;
 
-                // A hook that replaces the request's messages replaces the run's: one conversation.
-                var request = new AgentRequest(run, run.Tools, run.Options?.Clone() ?? new ChatOptions());
+                run.ContinueRequested = false;
+
+                var request = new AgentRequest(run.Tools, run.Options?.Clone() ?? new ChatOptions());
                 await PointAsync(request, cancellationToken, (hook, view, args, ct) => hook.OnRequest(view, args, ct));
 
-                var response = await RequestAsync(request, cancellationToken);
+                // Lookup uses what this turn advertised, not the registry: a tool withheld by a
+                // hook must not be executable when the model asks for it anyway.
+                var tools = request.Tools;
+                var response = await RequestAsync(run.Messages, request.Options, cancellationToken);
                 var assistant = response.Messages.LastOrDefault();
                 if (assistant is null)
                 {
-                    run.StopReason ??= AgentStopReason.ProviderError;
+                    run.Stop(AgentStopReason.ProviderError);
                     break;
                 }
 
@@ -63,26 +67,25 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
 
                 if (assistant.Contents.OfType<ErrorContent>().Any())
                 {
-                    run.StopReason ??= AgentStopReason.ProviderError;
+                    run.Stop(AgentStopReason.ProviderError);
                     break;
                 }
 
                 var calls = assistant.Contents.OfType<FunctionCallContent>().ToArray();
                 if (calls.Length > 0)
-                    run.Append(await ExecuteBatchAsync(calls, cancellationToken));
+                    run.Append(await ExecuteBatchAsync(calls, tools, cancellationToken));
 
-                // A hook that appended messages (steering) keeps the loop alive even when the model
-                // answered, so a message that arrived during the answer is not silently dropped.
-                var before = run.Messages.Length;
                 await PointAsync(cancellationToken, (hook, view, ct) => hook.OnTurnCompleted(view, ct));
-                var injected = run.Messages.Length > before;
 
                 if (run.StopRequested)
                     break;
 
-                if (calls.Length == 0 && !injected)
+                // Steering keeps the loop alive even when the model answered, so a message that
+                // arrived during the answer is not silently dropped. The hook says so explicitly;
+                // counting messages would break as soon as a hook also compacts history.
+                if (calls.Length == 0 && !run.ContinueRequested)
                 {
-                    run.StopReason ??= AgentStopReason.Answered;
+                    run.Stop(AgentStopReason.Answered);
                     break;
                 }
             }
@@ -163,13 +166,15 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
     }
 
     private async Task<ChatMessage> ExecuteBatchAsync(
-        IReadOnlyList<FunctionCallContent> calls, CancellationToken cancellationToken)
+        IReadOnlyList<FunctionCallContent> calls,
+        IReadOnlyList<AgentTool> advertised,
+        CancellationToken cancellationToken)
     {
         var results = new List<AIContent>(calls.Count);
 
         foreach (var content in calls)
         {
-            var call = new AgentToolCall(content, FindTool(content.Name));
+            var call = new AgentToolCall(content, advertised.FirstOrDefault(tool => tool.Name == content.Name));
             await PointAsync(call, cancellationToken, (hook, view, args, ct) => hook.OnToolCallStarting(view, args, ct));
 
             if (call.Refusal is not null)
@@ -227,20 +232,17 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
         }
     }
 
-    private AgentTool? FindTool(string name) =>
-        run.Tools.FirstOrDefault(tool => tool.Name == name);
-
     /// <summary>
     /// One streaming request, accumulated into a response. Streaming is how the provider is driven;
     /// a cancelled request keeps whatever it had produced so the partial turn is inspectable.
     /// </summary>
-    private async Task<ChatResponse> RequestAsync(AgentRequest request, CancellationToken cancellationToken)
+    private async Task<ChatResponse> RequestAsync(
+        IEnumerable<ChatMessage> messages, ChatOptions options, CancellationToken cancellationToken)
     {
         var updates = new List<ChatResponseUpdate>();
         try
         {
-            await foreach (var update in client.GetStreamingResponseAsync(
-                               request.Messages, request.Options, cancellationToken))
+            await foreach (var update in client.GetStreamingResponseAsync(messages, options, cancellationToken))
             {
                 updates.Add(update);
             }
