@@ -46,14 +46,17 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
 
                 run.Turn++;
 
-                run.ContinueRequested = false;
-
                 var request = new AgentRequest(run.Tools, run.Options?.Clone() ?? new ChatOptions());
                 await PointAsync(request, cancellationToken, (hook, view, args, ct) => hook.OnRequest(view, args, ct));
 
                 // Lookup uses what this turn advertised, not the registry: a tool withheld by a
                 // hook must not be executable when the model asks for it anyway.
                 var tools = request.Tools;
+
+                // Reset after the request is built: input added here is already part of this
+                // request, so it must not also force another turn. Only later additions do.
+                run.ContinueRequested = false;
+
                 var response = await RequestAsync(run.Messages, request.Options, cancellationToken);
                 var assistant = response.Messages.LastOrDefault();
                 if (assistant is null)

@@ -16,6 +16,12 @@ namespace Dotto.Ai.AgentLoop;
 /// that awaits another hook's step deadlocks, because the bodies all run before the steps do.
 /// </para>
 /// <para>
+/// Hooks are called one at a time and steps run one at a time, so a hook may keep per-run state in
+/// its own fields — but only if the implementation itself is per-run (scoped or transient). A
+/// singleton hook would share that state across concurrent runs. "Parallel" here means the awaits
+/// a hook starts in its body overlap; callbacks never run concurrently.
+/// </para>
+/// <para>
 /// A step receives only the run. Per-point payloads (<see cref="AgentRequest"/>,
 /// <see cref="AgentToolCall"/>) are captured by the body's closure and mutated in its step —
 /// <see cref="Hook.Sync"/> cannot reach them. Treat the payload as read-only in the body for the

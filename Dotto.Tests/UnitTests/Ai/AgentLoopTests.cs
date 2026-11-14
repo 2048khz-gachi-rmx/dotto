@@ -281,6 +281,23 @@ public class AgentLoopTests
     }
 
     [Test]
+    public async Task InputAddedAtRequestTimeDoesNotForceAnotherTurn()
+    {
+        var harness = new Harness(Answer("only"));
+        harness.Add(new Probe
+        {
+            // Draining at request time is allowed; those messages are already in this request.
+            Request = (_, _) => Hook.Sync(run => run.Inject(new ChatMessage(ChatRole.User, "early")))
+        });
+
+        await harness.RunAsync();
+
+        harness.Run.Turn.ShouldBe(1);
+        harness.Client.Requests.Count.ShouldBe(1);
+        harness.Client.Requests[0].ShouldContain(message => message.Text == "early");
+    }
+
+    [Test]
     public async Task SteeringSurvivesACompactingHookInTheSameTurn()
     {
         var harness = new Harness(Answer("early"), Answer("late"));
