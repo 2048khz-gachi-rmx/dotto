@@ -213,13 +213,15 @@ public class AgentLoopTests
     }
 
     [Test]
-    public async Task SteeringDrainsAllAtOnceAndKeepsTheRunAlive()
+    public async Task SteeringReachesTheNextRequestWhileToolsKeepTheLoopGoing()
     {
         var queue = new SteeringQueue();
-        var harness = new Harness(Answer("early"), Answer("late"));
+        var harness = new Harness(Call("echo", ("value", "x")), Answer("done"));
+        harness.Tool("echo", value => value);
         harness.Add(new Probe
         {
-            TurnCompleted = _ => Hook.Sync(run => run.InjectRange(queue.DrainAll()))
+            // Delivered at the start of a turn, so only a turn that is going to happen consumes it.
+            Request = (_, _) => Hook.Sync(run => run.AppendRange(queue.DrainAll()))
         });
         harness.Client.OnRequest = count =>
         {
@@ -234,13 +236,50 @@ public class AgentLoopTests
 
         queue.Count.ShouldBe(0);
         harness.Run.Turn.ShouldBe(2);
-        harness.Run.Messages.ShouldContain(message => message.Text == "alice: first");
-        harness.Run.Messages.ShouldContain(message => message.Text == "bob: second");
+        harness.Client.Requests[1].ShouldContain(message => message.Text == "alice: first");
+        harness.Client.Requests[1].ShouldContain(message => message.Text == "bob: second");
+    }
 
-        // Both were delivered in the turn after the answer, and the second request carried them.
-        var second = harness.Client.Requests[1];
-        second.ShouldContain(message => message.Text == "alice: first");
-        second.ShouldContain(message => message.Text == "bob: second");
+    [Test]
+    public async Task SteeringAfterTheAnswerDoesNotForceAnotherTurn()
+    {
+        var queue = new SteeringQueue();
+        var harness = new Harness(Answer("done"));
+        harness.Add(new Probe
+        {
+            Request = (_, _) => Hook.Sync(run => run.AppendRange(queue.DrainAll()))
+        });
+        harness.Client.OnRequest = _ =>
+        {
+            queue.EnqueueFrom("alice", "late");
+            queue.EnqueueFrom("bob", "later");
+        };
+
+        await harness.RunAsync();
+
+        // The run is over; the messages wait for the next invocation rather than re-prompting.
+        harness.Run.Turn.ShouldBe(1);
+        harness.Client.Requests.Count.ShouldBe(1);
+        queue.Count.ShouldBe(2);
+    }
+
+    [Test]
+    public async Task RequestContinueForcesAnotherTurn()
+    {
+        var harness = new Harness(Answer("first"), Answer("second"));
+        harness.Add(new Probe
+        {
+            TurnCompleted = _ => Hook.Sync(run =>
+            {
+                if (run.Turn == 1)
+                    run.RequestContinue();
+            })
+        });
+
+        await harness.RunAsync();
+
+        harness.Run.Turn.ShouldBe(2);
+        harness.Run.Messages[^1].Text.ShouldBe("second");
     }
 
     [Test]
@@ -286,8 +325,8 @@ public class AgentLoopTests
         var harness = new Harness(Answer("only"));
         harness.Add(new Probe
         {
-            // Draining at request time is allowed; those messages are already in this request.
-            Request = (_, _) => Hook.Sync(run => run.Inject(new ChatMessage(ChatRole.User, "early")))
+            // Appending at request time is allowed; those messages are already in this request.
+            Request = (_, _) => Hook.Sync(run => run.Append(new ChatMessage(ChatRole.User, "early")))
         });
 
         await harness.RunAsync();
@@ -295,30 +334,6 @@ public class AgentLoopTests
         harness.Run.Turn.ShouldBe(1);
         harness.Client.Requests.Count.ShouldBe(1);
         harness.Client.Requests[0].ShouldContain(message => message.Text == "early");
-    }
-
-    [Test]
-    public async Task SteeringSurvivesACompactingHookInTheSameTurn()
-    {
-        var harness = new Harness(Answer("early"), Answer("late"));
-        harness.Add(new Probe
-        {
-            TurnCompleted = _ => Hook.Sync(run =>
-            {
-                if (run.Turn != 1)
-                    return;
-
-                // Compaction shrinks history; an injected message must still keep the loop alive.
-                run.ReplaceMessages([new ChatMessage(ChatRole.System, "summary")]);
-                run.Inject(new ChatMessage(ChatRole.User, "alice: still here"));
-            })
-        });
-
-        await harness.RunAsync();
-
-        harness.Run.Turn.ShouldBe(2);
-        harness.Client.Requests.Count.ShouldBe(2);
-        harness.Client.Requests[1].ShouldContain(message => message.Text == "alice: still here");
     }
 
     [Test]

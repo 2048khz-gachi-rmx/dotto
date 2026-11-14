@@ -83,9 +83,10 @@ public sealed class AgentLoopRunner(IChatClient client, AgentRun run, IReadOnlyL
                 if (run.StopRequested)
                     break;
 
-                // Steering keeps the loop alive even when the model answered, so a message that
-                // arrived during the answer is not silently dropped. The hook says so explicitly;
-                // counting messages would break as soon as a hook also compacts history.
+                // The model answered without asking for tools, so the run is over unless a hook
+                // explicitly asked for another turn. Steering deliberately does not: a message
+                // that arrives after the answer waits for the next invocation instead of making
+                // a busy channel re-prompt the model in a loop.
                 if (calls.Length == 0 && !run.ContinueRequested)
                 {
                     run.Stop(AgentStopReason.Answered);

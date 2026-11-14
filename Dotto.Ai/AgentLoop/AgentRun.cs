@@ -28,42 +28,24 @@ public sealed class AgentRun : IReadOnlyAgentRun
     public bool StopRequested => StopReason is not null;
 
     /// <summary>
-    /// Whether anything was added since the turn's request went out (steering). The loop uses this
-    /// instead of comparing message counts, so a hook that compacts history cannot hide an injected
-    /// message from the continue decision.
+    /// Set by <see cref="RequestContinue"/>; cleared once a request has been built, so only a
+    /// request made after this turn can consume it.
     /// </summary>
     internal bool ContinueRequested { get; set; }
 
     /// <summary>Ends the run with <paramref name="reason"/> unless something already ended it.</summary>
     public void Stop(AgentStopReason reason) => StopReason ??= reason;
 
-    /// <summary>Asks for another turn, for messages that are not appended with <see cref="Inject"/>.</summary>
+    /// <summary>
+    /// Asks for another turn even though the model answered without calling a tool. Rare and
+    /// explicit: steering does not use it, because a busy channel must not keep re-prompting the
+    /// model after it has finished.
+    /// </summary>
     public void RequestContinue() => ContinueRequested = true;
 
     public void Append(ChatMessage message) => Messages = Messages.Add(message);
 
     public void AppendRange(IEnumerable<ChatMessage> messages) => Messages = Messages.AddRange(messages);
-
-    /// <summary>Appends input that arrived mid-run and keeps the loop going so it gets answered.</summary>
-    public void Inject(ChatMessage message)
-    {
-        Append(message);
-        RequestContinue();
-    }
-
-    /// <summary>
-    /// Injects several messages (a steering burst) in one turn. An empty batch is a no-op: a
-    /// steering hook drains every turn, and an empty drain must not keep the loop alive.
-    /// </summary>
-    public void InjectRange(IEnumerable<ChatMessage> messages)
-    {
-        var batch = messages as IReadOnlyCollection<ChatMessage> ?? messages.ToArray();
-        if (batch.Count == 0)
-            return;
-
-        AppendRange(batch);
-        RequestContinue();
-    }
 
     /// <summary>Replaces the whole conversation — a fork, or any wholesale rewrite.</summary>
     public void ReplaceMessages(IEnumerable<ChatMessage> messages) =>
