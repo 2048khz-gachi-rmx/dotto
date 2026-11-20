@@ -17,7 +17,7 @@ public class ApplicationCommand(IServiceProvider serviceProvider) : ApplicationC
     {
         var flags = isSilent ? MessageFlags.Ephemeral : default;
         
-        if (!Uri.TryCreate(uriString, UriKind.Absolute, out var uri))
+        if (!uriString.TryParseUrl(out var uri))
         {
             await RespondAsync(InteractionCallback.Message(new() { Content = "No URL matched", Flags = flags }));
             return;

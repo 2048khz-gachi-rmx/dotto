@@ -1,4 +1,5 @@
-﻿using Dotto.Discord.CommandHandlers.Download;
+﻿using Dotto.Common;
+using Dotto.Discord.CommandHandlers.Download;
 using Microsoft.Extensions.DependencyInjection;
 using NetCord.Rest;
 using NetCord.Services.Commands;
@@ -12,7 +13,7 @@ public class TextCommand(IServiceProvider serviceProvider, RestClient client) : 
     [Command("dl")]
     public async Task InvokeMessage(string uriString, bool audioOnly = false)
     {
-        if (!Uri.TryCreate(uriString, UriKind.Absolute, out var uri))
+        if (!uriString.TryParseUrl(out var uri))
         {
             await ReplyAsync(new() { Content = "No URL matched" });
             return;

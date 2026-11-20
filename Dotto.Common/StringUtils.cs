@@ -50,13 +50,58 @@ public static partial class StringUtils
 	    return vcodec;
     }
 
-    [GeneratedRegex(@"http(s)?://([\w-]+\.)+[\w-]+(/[\w- ./?%&=]*)?")]
+    // the scheme is optional so links pasted without http(s):// (e.g. www.reddit.com/...) are recognized too;
+    // the host has to contain a dot and end in an alphabetic TLD
+    [GeneratedRegex(@"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:[/?#][^\s<>]*)?", RegexOptions.IgnoreCase)]
     private static partial Regex UrlRegex();
-    
+
+    private static readonly char[] TrailingUrlPunctuation = [ '.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '*' ];
+
+    /// <summary>
+    /// Makes a link-like string absolute, defaulting to https when it has no scheme.
+    /// </summary>
+    private static string MakeAbsoluteUrl(string url)
+    {
+        url = url.TrimEnd(TrailingUrlPunctuation);
+        return url.Contains("://", StringComparison.Ordinal) ? url : "https://" + url;
+    }
+
+    /// <summary>
+    /// Parses a user-supplied string into an absolute URI, accepting links without a scheme
+    /// (e.g. "www.reddit.com/r/x" becomes "https://www.reddit.com/r/x").
+    /// </summary>
+    public static bool TryParseUrl(this string? input, [NotNullWhen(true)] out Uri? uri)
+    {
+        uri = null;
+
+        if (input.IsNullOrWhitespace())
+            return false;
+
+        var candidate = input.Trim();
+
+        if (!candidate.Contains("://", StringComparison.Ordinal))
+        {
+            // only promote strings that actually look like a link, so plain text
+            // ("hello") or yt-dlp queries ("ytsearch:cats") don't turn into bogus URLs
+            var host = candidate.Split('/', '?', '#')[0];
+            if (!host.Contains('.') || candidate.Any(char.IsWhiteSpace))
+                return false;
+        }
+
+        return Uri.TryCreate(MakeAbsoluteUrl(candidate), UriKind.Absolute, out uri);
+    }
+
+    /// <summary>
+    /// Returns the text with a scheme added to every link that lacks one, so pattern matching
+    /// against schemeless patterns works regardless of how the link was pasted.
+    /// </summary>
+    public static string NormalizeUrls(string text)
+        => UrlRegex().Replace(text, match => MakeAbsoluteUrl(match.Value));
+
     public static List<string> MatchUrls(string text)
     {
         return UrlRegex().Matches(text)
-            .Select(match => match.Value)
+            .Select(match => MakeAbsoluteUrl(match.Value))
             .ToList();
     }
 }

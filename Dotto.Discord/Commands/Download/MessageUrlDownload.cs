@@ -88,19 +88,34 @@ public class MessageUrlDownload(
     }
 
     private int CountMatches(string text)
-        => _ambiguousPatterns!.Sum(p => p.Matches(text).Count)
-           + _patterns!.Sum(p => p.Matches(text).Count);
+    {
+        // match against normalized text so links pasted without a scheme count too
+        var normalized = StringUtils.NormalizeUrls(text);
+
+        return _ambiguousPatterns!.Sum(p => p.Matches(normalized).Count)
+               + _patterns!.Sum(p => p.Matches(normalized).Count);
+    }
 
     private static Uri? FirstMatch(Regex[] patterns, string text)
     {
+        // patterns may or may not encode a scheme, so try the raw text first and then a variant
+        // where every schemeless link got an https:// prefix
+        var normalized = StringUtils.NormalizeUrls(text);
+
         foreach (var pattern in patterns)
         {
-            var match = pattern.Match(text);
-            if (match.Success)
-                return new Uri(match.Value);
+            if (MatchUrl(pattern, text, out var uri) || MatchUrl(pattern, normalized, out uri))
+                return uri;
         }
 
         return null;
+    }
+
+    private static bool MatchUrl(Regex pattern, string text, [NotNullWhen(true)] out Uri? uri)
+    {
+        uri = null;
+        var match = pattern.Match(text);
+        return match.Success && match.Value.TryParseUrl(out uri);
     }
 
     public void Dispose()
