@@ -36,9 +36,7 @@ public class SessionOverviewWriterTests
             Options.Create(options), NullLogger<SessionOverviewWriter>.Instance);
     }
 
-    private string StoreDirectory => Path.Combine(
-        _root, CallerId.ToString(), SessionOverviewWriter.StoreDirectoryName,
-        SessionOverviewWriter.SessionsDirectoryName);
+    private string StoreDirectory => SessionOverviewStore.SessionsPath(_root, CallerId);
 
     private static SessionOverview CreateOverview(
         string sessionId = "ahs72k",
@@ -199,16 +197,9 @@ public class SessionOverviewWriterTests
 
         await CreateWriter().WriteAsync(CreateOverview(), CancellationToken.None);
 
-        var store = Path.Combine(_root, CallerId.ToString(), SessionOverviewWriter.StoreDirectoryName);
+        var store = Path.GetDirectoryName(StoreDirectory)!;
 
-        File.GetUnixFileMode(store).ShouldBe(UnixFileMode.UserRead | UnixFileMode.UserWrite |
-                                               UnixFileMode.UserExecute | UnixFileMode.GroupRead |
-                                               UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-                                               UnixFileMode.OtherRead | UnixFileMode.OtherWrite |
-                                               UnixFileMode.OtherExecute);
-        File.GetUnixFileMode(StoreDirectory).ShouldBe(UnixFileMode.UserRead | UnixFileMode.UserWrite |
-                                                      UnixFileMode.UserExecute | UnixFileMode.GroupRead |
-                                                      UnixFileMode.GroupExecute | UnixFileMode.OtherRead |
-                                                      UnixFileMode.OtherExecute);
+        File.GetUnixFileMode(store).ShouldBe(SessionOverviewStore.DirectoryMode);
+        File.GetUnixFileMode(StoreDirectory).ShouldBe(SessionOverviewStore.SessionsDirectoryMode);
     }
 }

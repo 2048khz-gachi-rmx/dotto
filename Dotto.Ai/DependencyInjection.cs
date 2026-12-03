@@ -88,7 +88,7 @@ public static class DependencyInjection
         services.AddScoped<IAiAgentFactory, AiAgentFactory>();
         services.AddScoped<ChatAssistant>();
 
-        // Singleton: it owns the per-caller write gates, and its only state is configuration.
+        // Singleton: it does no per-run work, only reads configuration and takes the caller's gate.
         services.AddSingleton<ISessionOverviewWriter, SessionOverviewWriter>();
     }
 }

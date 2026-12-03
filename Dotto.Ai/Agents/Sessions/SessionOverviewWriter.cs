@@ -9,13 +9,13 @@ using Microsoft.Extensions.Options;
 namespace Dotto.Ai.Agents.Sessions;
 
 /// <summary>
-/// Writes `<StorageBasePath>/<callerId>/.dotto/sessions/<yyyy-mm-dd-hh.mm.ss>-<id>.md` and keeps the
-/// store within its byte budget.
+/// Writes `<StorageBasePath>/<callerId>/.dotto/sessions/<yyyy-MM-dd-HH.mm.ss>-<id>.md` and keeps
+/// the store within its byte budget.
 /// <para>
-/// The directories are created here as well as by the sandbox, because the sandbox may never have
-/// started (disabled, or its initialization failed) and the overview is still worth having. Writes
-/// are atomic and serialized per caller: two runs for one caller finishing together must not
-/// interleave a temp file and a prune.
+/// The directories are created through <see cref="SessionOverviewStore"/> rather than assumed to
+/// exist: the writer must not depend on a container having started. Writes are atomic and
+/// serialized per caller, because two runs for one caller finishing together must not interleave a
+/// temp file and a prune.
 /// </para>
 /// </summary>
 public sealed class SessionOverviewWriter(
@@ -24,9 +24,6 @@ public sealed class SessionOverviewWriter(
 {
     /// <summary>Charged to every file on top of its size, so many tiny overviews still cost.</summary>
     public const long RetentionFloorBytes = 16 * 1024;
-
-    public const string StoreDirectoryName = ".dotto";
-    public const string SessionsDirectoryName = "sessions";
 
     private static readonly Regex OverviewFileName = new(
         @"^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9A-Za-z]{6}\.md$",
@@ -41,13 +38,15 @@ public sealed class SessionOverviewWriter(
         if (!settings.Enabled)
             return;
 
-        var directory = StoreDirectory(settings, overview.CallerId);
+        var callerStorage = Path.Combine(
+            settings.StorageBasePath, overview.CallerId.ToString(CultureInfo.InvariantCulture));
+        var directory = SessionOverviewStore.SessionsPath(callerStorage);
         var gate = CallerGates.GetOrAdd(overview.CallerId, static _ => new SemaphoreSlim(1, 1));
 
         await gate.WaitAsync(cancellationToken);
         try
         {
-            EnsureDirectory(directory);
+            SessionOverviewStore.Ensure(callerStorage);
 
             var fileName = FileName(overview);
             var path = Path.Combine(directory, fileName);
@@ -66,32 +65,11 @@ public sealed class SessionOverviewWriter(
         }
     }
 
-    /// <summary>`yyyy-mm-dd-hh.mm.ss-xxxxxx.md`: name order is age order, in UTC like the header.</summary>
+    /// <summary>`yyyy-MM-dd-HH.mm.ss-xxxxxx.md`: name order is age order, in UTC like the header.</summary>
     public static string FileName(SessionOverview overview) =>
         string.Create(
             CultureInfo.InvariantCulture,
             $"{overview.StartedUtc:yyyy-MM-dd-HH.mm.ss}-{overview.SessionId}.md");
-
-    public static string StoreDirectory(SandboxOptions settings, ulong callerId) =>
-        Path.Combine(
-            settings.StorageBasePath,
-            callerId.ToString(CultureInfo.InvariantCulture),
-            StoreDirectoryName,
-            SessionsDirectoryName);
-
-    private static void EnsureDirectory(string directory)
-    {
-        Directory.CreateDirectory(directory);
-
-        if (OperatingSystem.IsWindows())
-            return;
-
-        // Bot is root, sandbox is not: the parent stays writable for the model's own files, the
-        // store itself only readable so it cannot edit or delete an overview.
-        var store = Directory.GetParent(directory)!.FullName;
-        File.SetUnixFileMode(store, UnixFileModeLookup.ParentDirectory);
-        File.SetUnixFileMode(directory, UnixFileModeLookup.StoreDirectory);
-    }
 
     private static async Task WriteAtomicallyAsync(
         string directory, string path, string content, CancellationToken cancellationToken)
@@ -102,7 +80,7 @@ public sealed class SessionOverviewWriter(
             await File.WriteAllTextAsync(temp, content, cancellationToken);
 
             if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(temp, UnixFileModeLookup.OverviewFile);
+                File.SetUnixFileMode(temp, SessionOverviewStore.OverviewFileMode);
 
             File.Move(temp, path, overwrite: true);
         }
@@ -196,22 +174,5 @@ public sealed class SessionOverviewWriter(
         }
 
         return string.Concat(content.AsSpan(0, low).TrimEnd(), marker);
-    }
-
-    /// <summary>Modes are named because the sandbox runs as a non-root user and the bot as root.</summary>
-    private static class UnixFileModeLookup
-    {
-        public const UnixFileMode ParentDirectory =
-            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
-            UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
-
-        public const UnixFileMode StoreDirectory =
-            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-            UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
-
-        public const UnixFileMode OverviewFile =
-            UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
     }
 }
