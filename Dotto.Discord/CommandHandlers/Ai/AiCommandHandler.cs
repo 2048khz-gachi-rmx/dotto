@@ -48,8 +48,10 @@ public class AiCommandHandler(
         if (SelfUserId == null)
             throw new InvalidOperationException("how do we not have self cached?");
 
+        var selfUserId = SelfUserId!.Value;
+
         var aiMessages = messages
-            .Select(MessageToAiHistoryMessage)
+            .Select(m => MessageHistorySerializer.ToChatMessage(m, selfUserId))
             .Where(m => !(m?.Text).IsNullOrEmpty())
             .ToList();
 
@@ -311,66 +313,6 @@ public class AiCommandHandler(
 
     internal readonly record struct AttachmentMaterializationResult(
         int OmittedCount, int OversizedCount, long MaxUploadSize, int MaxAttachments);
-
-    private ChatMessage? MessageToAiHistoryMessage(RestMessage arg)
-    {
-        if (arg.Content.IsNullOrWhitespace() && arg.Attachments.IsNullOrEmpty())
-            return null;
-            
-        var isOwn = arg.Author.Id == SelfUserId!.Value;
-        
-        var role = isOwn
-            ? ChatRole.Assistant
-            : ChatRole.User;
-
-        XElement xml;
-
-        // InteractionMetadata doesn't expose the name of the interaction. brilliant
-        var commandName = arg.Interaction?.Name;
-
-        // TODO: i think this logic shouldn't be here
-        if (!commandName.IsNullOrWhitespace())
-        {
-            xml = new XElement("command",
-                new XAttribute("name", commandName),
-                new XAttribute("caller", arg.InteractionMetadata?.User.Username ?? "unknown"),
-                new XAttribute("is_you", isOwn));
-
-            var response = arg.Content;
-
-            // hardcode but who cares
-            if (isOwn && commandName == "ai")
-            {
-                // discord doesn't expose the interaction's called arguments (though the client displays it). strange stuff
-                // we hope we self-embed it. prompt injections? don't sweat it
-                const string prefix = "-# prompt: ";
-                var lineBreakIndex = response.IndexOf('\n');
-                var sourcePrompt = lineBreakIndex != -1 
-                    ? response.Substring(prefix.Length, lineBreakIndex - prefix.Length).TrimEnd('\r')
-                    : null;
-
-                if (sourcePrompt != null)
-                {
-                    xml.Add(new XAttribute("initial_request", sourcePrompt));
-                    response = response.Substring(lineBreakIndex + 1);
-                }
-            }
-            
-            xml.Add(new XElement("response", response));
-        }
-        else
-        {
-            xml = BuildSimpleHistoryElement(arg.Author.Username, arg.Content.Trim());
-        }
-
-        if (!arg.Attachments.IsEmpty())
-            xml.Add(arg.Attachments.Select(att =>
-                new XElement("attachment",
-                    new XAttribute("name", att.FileName),
-                    new XAttribute("url", att.Url))));
-
-        return new ChatMessage(role, xml.ToString());
-    }
 
     private static XElement BuildSimpleHistoryElement(string username, string content)
     {

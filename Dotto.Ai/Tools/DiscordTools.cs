@@ -22,7 +22,7 @@ public class DiscordTools(
     private readonly ChatAssistantContext _context = accessor.Get<ChatAssistantContext>();
 
     [Tool(ToolAttribute.ToolTypeFlag.UserAssistant)]
-    [Description("Download media using yt-dlp. Saves the file to the sandbox at /work/downloads/... for further processing. Use for Instagram, TikTok, YouTube, Twitter, etc.")]
+    [Description("Download media using yt-dlp. Saves the file to the sandbox at /work/downloads/... for further processing. Use for Instagram, TikTok, YouTube, Twitter, etc. Discord CDN URLs (cdn.discordapp.com, media.discordapp.net) are fetched with curl/wget through ExecuteCommand instead.")]
     public async Task<string> DownloadMedia(
         [Description("Query: either a URL or yt-dlp compatible query (in the format: \"prefix:search query\". " +
                      "Supported prefixes: `ytsearch` for YouTube, `scsearch` for SoundCloud.")]
