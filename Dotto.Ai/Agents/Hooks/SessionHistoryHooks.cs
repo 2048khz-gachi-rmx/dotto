@@ -25,12 +25,14 @@ public sealed class SessionHistoryHooks(
             return null;
 
         ImmutableArray<ChatMessage> messages = run.Messages;
-        var data = SessionHistorySerializer.Serialize(messages);
 
         return Hook.Seq(async (_, token) =>
         {
             try
             {
+                // Inside the try: a message the JSON contract cannot express must cost the
+                // stored row, not turn an answer that already exists into a failed run.
+                var data = SessionHistorySerializer.Serialize(messages);
                 await store.SaveAsync(authorId, sessionId, data, createdOn, token);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)

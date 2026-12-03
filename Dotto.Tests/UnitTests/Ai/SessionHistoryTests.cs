@@ -44,6 +44,46 @@ public class SessionHistoryTests
     }
 
     [Test]
+    public void AStoredSessionKeepsItsShapesThroughTheRoundTrip()
+    {
+        const string callId = "call_1";
+        var original = new List<ChatMessage>
+        {
+            new(ChatRole.System, "prompt"),
+            new(ChatRole.User, "open the file"),
+            new(ChatRole.Assistant, new List<AIContent>
+            {
+                new TextReasoningContent("thinking") { ProtectedData = "sealed" },
+                new FunctionCallContent(
+                    callId, "ReadFile", new Dictionary<string, object?> { ["path"] = "a.txt" })
+            }),
+            new(ChatRole.Tool, [new FunctionResultContent(callId, "contents")]),
+            new(ChatRole.Assistant, "done")
+        };
+
+        SessionHistorySerializer.TryDeserialize(SessionHistorySerializer.Serialize(original), out var restored)
+            .ShouldBeTrue();
+
+        restored.Select(message => message.Role).ShouldBe(
+            [ChatRole.System, ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant]);
+
+        var reasoning = restored[2].Contents.OfType<TextReasoningContent>().Single();
+        reasoning.Text.ShouldBe("thinking");
+        reasoning.ProtectedData.ShouldBe("sealed");
+
+        var call = restored[2].Contents.OfType<FunctionCallContent>().Single();
+        call.CallId.ShouldBe(callId);
+        call.Name.ShouldBe("ReadFile");
+        call.Arguments!["path"]!.ToString().ShouldBe("a.txt");
+
+        var result = restored[3].Contents.OfType<FunctionResultContent>().Single();
+        result.CallId.ShouldBe(callId);
+        result.Result!.ToString().ShouldBe("contents");
+
+        restored[4].Text.ShouldBe("done");
+    }
+
+    [Test]
     public void DoesNotWriteARunThatNeverReachedTheAssistant()
     {
         var store = Substitute.For<ISessionHistoryStore>();
