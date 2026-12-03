@@ -108,9 +108,10 @@ public sealed class BudgetHooks(Func<AgentProgress?> progress) : IAgentLoopHooks
         {
             return JsonSerializer.Serialize(arguments);
         }
-        catch (NotSupportedException)
+        catch (Exception)
         {
-            // A provider-specific value type; the overview is not worth failing a run over.
+            // A provider-specific or cyclic value; losing one argument copy is not worth failing
+            // the run, and this hook must not throw.
             return string.Empty;
         }
     }

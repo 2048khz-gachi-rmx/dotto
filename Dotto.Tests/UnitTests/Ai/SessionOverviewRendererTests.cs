@@ -120,8 +120,12 @@ public class SessionOverviewRendererTests
     [Test]
     public void Render_SaysTheFullHistoryIsElsewhere()
     {
-        SessionOverviewRenderer.Render(CreateOverview())
-            .ShouldContain("The session's full conversation is not stored here");
+        var rendered = SessionOverviewRenderer.Render(CreateOverview());
+
+        rendered.ShouldContain("This is an abbreviated overview; the session's full conversation is not stored in this file");
+        // Before the body: a per-file cap truncates the tail, and the caveat must survive it.
+        rendered.IndexOf("not stored in this file", StringComparison.Ordinal)
+            .ShouldBeLessThan(rendered.IndexOf("## Answer", StringComparison.Ordinal));
     }
 
     [Test]

@@ -47,6 +47,12 @@ public static class SessionOverviewRenderer
                 builder.Append("  - ").Append(OnOneLine(warning)).Append('\n');
         }
 
+        // Stated before the body: a per-file cap truncates the tail, and the reader must still
+        // learn that the full conversation is not in this file.
+        builder.Append('\n').Append("This is an abbreviated overview; the session's full ")
+            .Append("conversation is not stored in this file — it lives in the bot's database ")
+            .Append("under the id above and can be continued with the ForkSession tool.\n");
+
         builder.Append('\n').Append("## Prompt\n\n").Append(overview.Prompt.Trim()).Append('\n');
         builder.Append('\n').Append("## Answer\n\n").Append(overview.Answer.Trim()).Append('\n');
 
@@ -69,11 +75,6 @@ public static class SessionOverviewRenderer
             AppendBlock(builder, "Arguments", Clip(call.Arguments, ArgumentsClip));
             AppendBlock(builder, "Output", Clip(call.Output, OutputClip));
         }
-
-        builder.Append('\n').Append("## History\n\n")
-            .Append("This file is an abbreviated overview. The session's full conversation is not ")
-            .Append("stored here; it lives in the bot's database under the id above and can be ")
-            .Append("continued with the ForkSession tool.\n");
 
         return builder.ToString();
     }

@@ -316,8 +316,9 @@ The file half is not implemented. When it lands it follows the shape below; the 
 `yyyy-mm-dd-hh.mm.ss-xxxxxx.md` in UTC, so name order is age order; retention deletes oldest-first
 until `sum(size + 16 KiB) ≤ SessionStoreBytes` (default 1 MiB), touching only files matching the
 pattern and never the file just written. Writes are `temp → File.Move` behind a per-caller
-semaphore. The writer creates the directories itself, so a run whose sandbox initialization failed
-still produces an overview, and is called from the command handler's `finally` on success and
+semaphore. The writer creates the directories itself, so it does not depend on a container having
+started (a failure inside sandbox initialization precedes the session id and therefore produces no
+overview at all), and it is called from the command handler's `finally` on success and
 exception. Clipping constants (800 chars of arguments, 2000 of output per call) are presentation,
 not settings; only the budget and per-file cap are configuration. The prompt gains one paragraph
 inside `{% if ToolsEnabled %}` next to the `/storage/` notes, and the image gains `ripgrep`.

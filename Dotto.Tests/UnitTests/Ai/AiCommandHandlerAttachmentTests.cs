@@ -240,6 +240,73 @@ public class AiCommandHandlerAttachmentTests
         response.Response.ShouldBe("here you go\n\n1 attachment(s) omitted (limit is 2 per response).");
     }
 
+    [Test]
+    public async Task Invoke_WritesTheOverviewOnceAfterTheSandboxIsDisposed()
+    {
+        var sandbox = new RecordingSandbox();
+        var writer = Substitute.For<ISessionOverviewWriter>();
+        var overview = new SessionOverview
+        {
+            SessionId = "ahs72k",
+            CallerId = 1,
+            CallerName = "tester",
+            ChannelId = 2,
+            GuildId = 0,
+            StartedUtc = DateTime.UnixEpoch
+        };
+
+        var handler = new TestableAiCommandHandler(sandbox, 1, (context, _) =>
+        {
+            context.Overview = overview;
+            sandbox.DisposeCount.ShouldBe(0, "the overview must be written after the sandbox is gone");
+            return Task.FromResult(new ChatAssistantResponse { Response = "ok", SessionId = "ahs72k" });
+        }, writer);
+
+        await handler.Invoke("hi", 1, "tester", 2, 0, DiscordLimit, []);
+
+        sandbox.DisposeCount.ShouldBe(1);
+        await writer.Received(1).WriteAsync(overview, Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task Invoke_SwallowsAWriterFailure()
+    {
+        var writer = Substitute.For<ISessionOverviewWriter>();
+        writer.WriteAsync(Arg.Any<SessionOverview>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new IOException("storage is gone")));
+
+        var handler = new TestableAiCommandHandler(
+            new RecordingSandbox(), 1,
+            (context, _) =>
+            {
+                context.Overview = new SessionOverview
+                {
+                    SessionId = "ahs72k", CallerId = 1, CallerName = "tester",
+                    ChannelId = 2, GuildId = 0, StartedUtc = DateTime.UnixEpoch
+                };
+                return Task.FromResult(new ChatAssistantResponse { Response = "ok" });
+            },
+            writer);
+
+        var response = await handler.Invoke("hi", 1, "tester", 2, 0, DiscordLimit, []);
+
+        response.Response.ShouldBe("ok");
+    }
+
+    [Test]
+    public async Task Invoke_WithNoOverview_DoesNotCallTheWriter()
+    {
+        var writer = Substitute.For<ISessionOverviewWriter>();
+        var handler = new TestableAiCommandHandler(
+            new RecordingSandbox(), 1,
+            (_, _) => Task.FromResult(new ChatAssistantResponse { Response = "ok" }),
+            writer);
+
+        await handler.Invoke("hi", 1, "tester", 2, 0, DiscordLimit, []);
+
+        await writer.DidNotReceive().WriteAsync(Arg.Any<SessionOverview>(), Arg.Any<CancellationToken>());
+    }
+
     private sealed class RecordingSandbox : ISandbox
     {
         public int DisposeCount { get; private set; }
@@ -264,7 +331,8 @@ public class AiCommandHandlerAttachmentTests
     private sealed class TestableAiCommandHandler(
         ISandbox sandbox,
         int maxAttachments,
-        Func<ChatAssistantContext, CancellationToken, Task<ChatAssistantResponse>> invoke)
+        Func<ChatAssistantContext, CancellationToken, Task<ChatAssistantResponse>> invoke,
+        ISessionOverviewWriter? overviewWriter = null)
         : AiCommandHandler(
             chatAssistant: null!,
             sandbox: sandbox,
@@ -272,7 +340,7 @@ public class AiCommandHandlerAttachmentTests
             interactionConfiguration: FixedSettings(maxAttachments),
             dbContext: null!,
             dateTimeProvider: null!,
-            overviewWriter: Substitute.For<ISessionOverviewWriter>(),
+            overviewWriter: overviewWriter ?? Substitute.For<ISessionOverviewWriter>(),
             logger: NullLogger<AiCommandHandler>.Instance)
     {
         internal override ulong? SelfUserId => SelfId;

@@ -106,6 +106,8 @@ public class SessionOverviewWriterTests
 
         content.Length.ShouldBeLessThanOrEqualTo(16 * 1024);
         content.ShouldContain("[truncated: overview exceeded");
+        // The caveat sits in the header precisely so truncation cannot remove it.
+        content.ShouldContain("full conversation is not stored in this file");
     }
 
     [Test]

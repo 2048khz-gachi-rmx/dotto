@@ -112,8 +112,8 @@ the model to browse later; the full conversation stays in the database.
   The file says the full conversation is not stored there.
 - Mounts: `<storage>/.dotto` read-write for the model's own files,
   `<storage>/.dotto/sessions` read-only, created by both the sandbox and the
-  writer (mode `0777` and `0755`) so an overview exists even if the sandbox
-  never started.
+  writer (mode `0777` and `0755`) so the writer does not depend on the container
+  having started.
 - Retention: after each write, oldest-first by filename until
   `sum(size + 16 KiB) ≤ Ai:Sandbox:SessionStoreBytes` (1 MiB default); only
   files matching the name pattern are considered, the fresh file is never

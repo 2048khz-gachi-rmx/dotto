@@ -58,6 +58,7 @@ public class ChatAssistant(
         SessionOverview? overview = null;
         AgentRun? run = null;
         AgentProgress? progress = null;
+        Exception? exception = null;
 
         try
         {
@@ -153,15 +154,17 @@ public class ChatAssistant(
         }
         catch (Exception ex)
         {
+            exception = ex;
+
             // Only on failure: the invoker owns the container.
             context.Attachments.ForEach(att => att.Stream.Dispose());
             context.Attachments.Clear();
 
             if (overview != null)
             {
-                // A cancelled run also arrives here as an exception; the loop's reason describes
-                // it better than the exception type does.
-                overview.Outcome = OutcomeOf(run?.StopReason, ex);
+                // The exception is the authority here: a cleanup hook can throw after the loop
+                // already recorded Answered, and a cancelled run arrives as an exception too.
+                overview.Outcome = OutcomeOf(ex, run?.StopReason);
                 overview.Error = overview.Outcome == SessionOverviewOutcome.Cancelled
                     ? null
                     : $"{ex.GetType().Name}: {ex.Message}";
@@ -184,8 +187,10 @@ public class ChatAssistant(
                 overview.Calls = progress?.Calls.Select(ToOverviewCall).ToArray() ?? [];
                 overview.SourceSessionId = fork.AppliedSessionId;
 
-                if (overview.Outcome != SessionOverviewOutcome.Failed)
-                    overview.Outcome = OutcomeOf(run?.StopReason, null);
+                // Only when no exception escaped: otherwise the catch has already decided, and
+                // re-deriving from the stop reason would overwrite it (Answered after cleanup).
+                if (exception is null)
+                    overview.Outcome = OutcomeOf(run?.StopReason);
             }
 
             logger.LogInformation(
@@ -205,27 +210,27 @@ public class ChatAssistant(
         call.Failed,
         call.Executed);
 
-    private static SessionOverviewOutcome OutcomeOf(AgentStopReason? reason, Exception? exception)
-    {
-        if (reason is { } stop)
+    private static SessionOverviewOutcome OutcomeOf(Exception exception, AgentStopReason? reason) =>
+        exception switch
         {
-            return stop switch
-            {
-                AgentStopReason.Answered => SessionOverviewOutcome.Answered,
-                AgentStopReason.TurnLimit => SessionOverviewOutcome.TurnLimit,
-                AgentStopReason.ProviderError => SessionOverviewOutcome.ProviderError,
-                AgentStopReason.Cancelled => SessionOverviewOutcome.Cancelled,
-                AgentStopReason.HookFailure => SessionOverviewOutcome.HookFailure,
-                _ => SessionOverviewOutcome.Failed
-            };
-        }
+            OperationCanceledException => SessionOverviewOutcome.Cancelled,
+            AgentLoopHookException => SessionOverviewOutcome.HookFailure,
+            // The loop maps every other escape to a stop reason; trust it unless it already
+            // recorded the successful ending from which the cleanup hook threw.
+            _ when reason is { } stop && stop != AgentStopReason.Answered => OutcomeOf(stop),
+            _ => SessionOverviewOutcome.Failed
+        };
 
-        return exception is null
-            ? SessionOverviewOutcome.Answered
-            : exception is OperationCanceledException
-                ? SessionOverviewOutcome.Cancelled
-                : SessionOverviewOutcome.Failed;
-    }
+    private static SessionOverviewOutcome OutcomeOf(AgentStopReason? reason) =>
+        reason switch
+        {
+            AgentStopReason.TurnLimit => SessionOverviewOutcome.TurnLimit,
+            AgentStopReason.ProviderError => SessionOverviewOutcome.ProviderError,
+            AgentStopReason.Cancelled => SessionOverviewOutcome.Cancelled,
+            AgentStopReason.HookFailure => SessionOverviewOutcome.HookFailure,
+            // Answered, or a run that ended without recording why and without throwing.
+            _ => SessionOverviewOutcome.Answered
+        };
 
     /// <summary>
     /// Timestamp has one-second resolution; the counter keeps IDs unique within a second.

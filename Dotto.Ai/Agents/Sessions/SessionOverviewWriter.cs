@@ -161,8 +161,9 @@ public sealed class SessionOverviewWriter(
             {
                 return new FileInfo(file).Length + RetentionFloorBytes;
             }
-            catch (IOException)
+            catch (Exception)
             {
+                // Unknown size: charge the floor and let the delete attempt decide.
                 return RetentionFloorBytes;
             }
         }

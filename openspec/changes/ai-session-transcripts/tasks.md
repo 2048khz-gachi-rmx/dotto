@@ -82,8 +82,10 @@ same remaining work and should close with it.
       `SessionOverviewWriter.FileName`; `SessionOverviewWriterTests` pins
       `2026-11-14-22.30.56-ahs72k.md`.
 - [x] 4.3 Create `.dotto` (`0777`) and `.dotto/sessions` (`0755`) in `Sandbox.InitializeAsync` and
-      in the writer (`EnsureDirectory`), so an overview is produced when initialization failed.
-      Done in `Dotto.Ai/Sandbox/Sandbox.cs` and
+      in the writer (`EnsureDirectory`), so the writer does not depend on the sandbox having
+      started. (A failure inside `InitializeAsync` happens before an id exists, so it produces no
+      overview — that is the "failed before the assistant" case.) Done in
+      `Dotto.Ai/Sandbox/Sandbox.cs` and
       `Dotto.Ai/Agents/Sessions/SessionOverviewWriter.cs`; modes pinned by tests.
 - [x] 4.4 Atomic write (`temp` + `File.Move`) behind a per-caller semaphore, enforcing
       `SessionOverviewMaxBytes` (byte-accurate) with a marker. Done in `SessionOverviewWriter`.
