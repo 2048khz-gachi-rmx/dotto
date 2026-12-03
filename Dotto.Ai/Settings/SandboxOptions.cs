@@ -36,6 +36,17 @@ public class SandboxOptions
     public long StorageQuotaMb { get; set; } = 200;
 
     /// <summary>
+    /// Byte budget for the caller's session overviews, charged as file size plus 16 KiB per file.
+    /// Oldest overviews are deleted after each write until the store fits.
+    /// </summary>
+    [Range(64 * 1024, 64 * 1024 * 1024)]
+    public long SessionStoreBytes { get; set; } = 1024 * 1024;
+
+    /// <summary>Hard cap on a single overview file; a longer render is truncated with a marker.</summary>
+    [Range(16 * 1024, 4 * 1024 * 1024)]
+    public long SessionOverviewMaxBytes { get; set; } = 256 * 1024;
+
+    /// <summary>
     /// /work tmpfs size; its pages count against MemoryMb, which must be larger.
     /// </summary>
     [Range(64, 16384)]

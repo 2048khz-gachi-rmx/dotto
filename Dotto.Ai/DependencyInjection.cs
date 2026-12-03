@@ -3,6 +3,7 @@ using Dotto.Ai.Agents;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
 using Dotto.Ai.Agents.Hooks;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
@@ -86,5 +87,8 @@ public static class DependencyInjection
         services.AddScoped<TerminalTools>();
         services.AddScoped<IAiAgentFactory, AiAgentFactory>();
         services.AddScoped<ChatAssistant>();
+
+        // Singleton: it owns the per-caller write gates, and its only state is configuration.
+        services.AddSingleton<ISessionOverviewWriter, SessionOverviewWriter>();
     }
 }

@@ -1,10 +1,12 @@
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Settings;
 using Dotto.Application.Abstractions.Upload;
 using Dotto.Application.Configuration;
 using Dotto.Discord.CommandHandlers.Ai;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using NetCord.Gateway;
 using NetCord.JsonModels;
 using NetCord.Rest;
@@ -33,6 +35,8 @@ public class AiCommandHandlerMediaLoggingTests : TestDatabaseFixtureBase
             interactionConfiguration: Substitute.For<IInteractionConfiguration>(),
             dbContext: DbContext,
             dateTimeProvider: TestDateTimeProvider,
+            overviewWriter: Substitute.For<ISessionOverviewWriter>(),
+            logger: NullLogger<AiCommandHandler>.Instance,
             uploadService: _mockUploadService);
     }
 

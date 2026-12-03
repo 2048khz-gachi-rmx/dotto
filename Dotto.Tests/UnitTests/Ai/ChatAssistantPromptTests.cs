@@ -76,4 +76,22 @@ public class ChatAssistantPromptTests
         prompt.ShouldContain("approaching the limit");
         prompt.ShouldContain("last turn");
     }
+
+    [Test]
+    public async Task Render_WithToolsEnabled_DescribesTheOverviewStore()
+    {
+        var prompt = await RenderAsync(CreateContext(), sandboxEnabled: true);
+
+        prompt.ShouldContain("/storage/.dotto/sessions/");
+        prompt.ShouldContain("yyyy-mm-dd-hh.mm.ss-xxxxxx.md");
+        prompt.ShouldContain("pruned");
+    }
+
+    [Test]
+    public async Task Render_WithoutTools_OmitsTheOverviewStore()
+    {
+        var prompt = await RenderAsync(CreateContext());
+
+        prompt.ShouldNotContain(".dotto/sessions");
+    }
 }

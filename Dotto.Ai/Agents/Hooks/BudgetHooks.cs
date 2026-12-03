@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Tools;
@@ -50,6 +51,7 @@ public sealed class BudgetHooks(Func<AgentProgress?> progress) : IAgentLoopHooks
         var entry = budget.StartCall(
             call.Name,
             DescribeArguments(call.Arguments),
+            DescribeArgumentsJson(call.Arguments),
             call.Tool?.ExemptFromTurnLimit ?? false);
 
         if (entry is null)
@@ -94,9 +96,26 @@ public sealed class BudgetHooks(Func<AgentProgress?> progress) : IAgentLoopHooks
     }
 
     /// <summary>
-    /// The first non-empty argument is what the activity line shows (a command, URL, path); the
-    /// rest are options and would only crowd out the useful part.
+    /// Every argument as compact JSON, for the session overview. Values the model sent are
+    /// JSON-shaped already, so this stays readable and unambiguous without inventing a format.
     /// </summary>
+    internal static string DescribeArgumentsJson(IDictionary<string, object?> arguments)
+    {
+        if (arguments.Count == 0)
+            return string.Empty;
+
+        try
+        {
+            return JsonSerializer.Serialize(arguments);
+        }
+        catch (NotSupportedException)
+        {
+            // A provider-specific value type; the overview is not worth failing a run over.
+            return string.Empty;
+        }
+    }
+
+    /// <summary>
     internal static string DescribeArguments(IDictionary<string, object?> arguments)
     {
         foreach (var (_, value) in arguments)

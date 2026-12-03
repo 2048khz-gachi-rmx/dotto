@@ -1,6 +1,7 @@
 ﻿using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.Hooks;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
@@ -51,6 +52,13 @@ public class ChatAssistant(
             logger.LogInformation("Initialized sandbox metadata for session {SessionId}", context.SessionId);
         }
 
+        var prompt = LastUserText(context.Messages);
+        var fork = new SessionForkFeature();
+
+        SessionOverview? overview = null;
+        AgentRun? run = null;
+        AgentProgress? progress = null;
+
         try
         {
             var systemPrompt = await BuildSystemPromptAsync(
@@ -61,13 +69,27 @@ public class ChatAssistant(
             var sessionId = await SessionIds.MintAsync(sessionStore, context.CallerId, cancellationToken);
             var createdAt = DateTime.UtcNow;
 
-            var run = new AgentRun
+            // Created here rather than in the finally: a run that never reaches the assistant has
+            // no stored row and therefore no overview, and this is the record the command handler
+            // persists once the sandbox is gone.
+            overview = new SessionOverview
+            {
+                SessionId = sessionId,
+                CallerId = context.CallerId,
+                CallerName = context.CallerName,
+                ChannelId = context.ChannelId,
+                GuildId = context.GuildId,
+                StartedUtc = startTime,
+                Prompt = prompt
+            };
+            context.Overview = overview;
+
+            run = new AgentRun
             {
                 Messages = [.. context.Messages],
                 Options = new ChatOptions()
             };
 
-            var fork = new SessionForkFeature();
             run.Features.Set(fork);
 
             var queue = new SteeringQueue();
@@ -80,7 +102,7 @@ public class ChatAssistant(
 
             // A caller that passed no progress record still gets the turn budget; it is just not
             // visible to anyone.
-            var progress = context.Progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns);
+            progress = context.Progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns);
 
             // Order matters: the fork replaces the conversation, so its step must run before
             // steering appends what arrived during the run — otherwise a drained message is
@@ -129,20 +151,80 @@ public class ChatAssistant(
 
             return assistantResponse;
         }
-        catch
+        catch (Exception ex)
         {
             // Only on failure: the invoker owns the container.
             context.Attachments.ForEach(att => att.Stream.Dispose());
             context.Attachments.Clear();
+
+            if (overview != null)
+            {
+                // A cancelled run also arrives here as an exception; the loop's reason describes
+                // it better than the exception type does.
+                overview.Outcome = OutcomeOf(run?.StopReason, ex);
+                overview.Error = overview.Outcome == SessionOverviewOutcome.Cancelled
+                    ? null
+                    : $"{ex.GetType().Name}: {ex.Message}";
+            }
+
             throw;
         }
         finally
         {
             var totalDuration = DateTime.UtcNow - startTime;
+
+            if (overview != null)
+            {
+                overview.Duration = totalDuration;
+                overview.Turns = progress?.Turns ?? 0;
+                overview.Answer =
+                    run?.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant)?.Text
+                    ?? string.Empty;
+                overview.Warnings = progress?.Warnings ?? [];
+                overview.Calls = progress?.Calls.Select(ToOverviewCall).ToArray() ?? [];
+                overview.SourceSessionId = fork.AppliedSessionId;
+
+                if (overview.Outcome != SessionOverviewOutcome.Failed)
+                    overview.Outcome = OutcomeOf(run?.StopReason, null);
+            }
+
             logger.LogInformation(
                 "Session {SessionId} finished in {Duration}s",
                 context.SessionId, totalDuration.TotalSeconds);
         }
+    }
+
+    private static string LastUserText(IReadOnlyList<ChatMessage> messages) =>
+        messages.LastOrDefault(message => message.Role == ChatRole.User)?.Text ?? string.Empty;
+
+    private static SessionOverviewCall ToOverviewCall(ToolCall call) => new(
+        call.ToolName,
+        call.Arguments,
+        call.Result?.Text ?? string.Empty,
+        call.Turn,
+        call.Failed,
+        call.Executed);
+
+    private static SessionOverviewOutcome OutcomeOf(AgentStopReason? reason, Exception? exception)
+    {
+        if (reason is { } stop)
+        {
+            return stop switch
+            {
+                AgentStopReason.Answered => SessionOverviewOutcome.Answered,
+                AgentStopReason.TurnLimit => SessionOverviewOutcome.TurnLimit,
+                AgentStopReason.ProviderError => SessionOverviewOutcome.ProviderError,
+                AgentStopReason.Cancelled => SessionOverviewOutcome.Cancelled,
+                AgentStopReason.HookFailure => SessionOverviewOutcome.HookFailure,
+                _ => SessionOverviewOutcome.Failed
+            };
+        }
+
+        return exception is null
+            ? SessionOverviewOutcome.Answered
+            : exception is OperationCanceledException
+                ? SessionOverviewOutcome.Cancelled
+                : SessionOverviewOutcome.Failed;
     }
 
     /// <summary>

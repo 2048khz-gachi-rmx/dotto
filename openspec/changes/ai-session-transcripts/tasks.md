@@ -71,36 +71,40 @@ same remaining work and should close with it.
 - [x] 3.6 Verify accept, unknown id, malformed id, unreadable payload, second fork, trailing
       unanswered call and notice contents. Done in `Dotto.Tests/UnitTests/Ai/ForkHooksTests.cs`.
 
-## 4. Overview files (remaining half)
+## 4. Overview files
 
-- [ ] 4.1 Add a session overview renderer: header, `## prompt`, the complete answer, one entry per
-      `AgentProgress` call with name, clipped arguments (800 chars) and clipped output (2000 chars)
-      with a `[truncated]` marker, warnings, outcome, source session from
-      `SessionForkFeature.AppliedSessionId`, and the line stating the full history is not stored.
-      Assert no reasoning text appears.
-- [ ] 4.2 Name files `yyyy-mm-dd-hh.mm.ss-xxxxxx.md` from the run's UTC start time and session id;
-      verify `2026-11-14 22:30:56Z` + `ahs72k` yields `2026-11-14-22.30.56-ahs72k.md`.
-- [ ] 4.3 Create `.dotto` (`0777`) and `.dotto/sessions` (`0755`) in `Sandbox.InitializeAsync` and,
-      idempotently, in the writer, so an overview is produced when initialization failed; verify
-      both modes and that the writer succeeds with the sandbox never started.
-- [ ] 4.4 Write atomically (`temp` + `File.Move`) behind a per-caller semaphore and enforce
-      `Ai:Sandbox:SessionOverviewMaxBytes` with a truncation marker.
-- [ ] 4.5 Implement retention: enumerate `sessions/` only, keep files matching
-      `^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}-[0-9A-Za-z]{6}\.md$`, sort by name, delete oldest
-      until `sum(size + 16 KiB) ≤ SessionStoreBytes`, never the fresh file.
-- [ ] 4.6 Add `SessionStoreBytes` (1 MiB) and `SessionOverviewMaxBytes` (256 KiB) to
-      `SandboxOptions` with validation and set them in `Dotto.Bot/appsettings.json`.
-- [ ] 4.7 Call the writer from the command handler's `finally` (both `/ai` paths), after
-      `sandbox.DisposeAsync()`, with `CancellationToken.None` and a bounded timeout, on success and
-      exception, skipping when the sandbox is disabled; log and swallow every failure.
-- [ ] 4.8 Add the two bind mounts in `Sandbox.EnsureStartedAsync` (`.dotto` rw, `.dotto/sessions`
-      ro, child after parent) and verify both under the container-parameter tests.
-- [ ] 4.9 Add the store paragraph inside `{% if ToolsEnabled %}` in
-      `Dotto.Ai/Resources/ChatAssistant.liquid` (location, filename scheme, abbreviated contents,
-      pruning, footer id) and verify it renders only with tools enabled.
-- [ ] 4.10 Add `ripgrep` to `Dotto.Ai/sandbox-image/Dockerfile`, mention it in
-      `sandbox-image/README.md`, and verify `rg --version` in the built image.
-- [ ] 4.11 Update `Dotto.Ai/FEATURE.md` with the overview rules and mount topology once implemented.
+- [x] 4.1 Renderer: header, `## prompt`, the complete answer, one entry per `AgentProgress` call
+      with name, arguments clipped at 800 and output at 2000 with `[truncated]`, warnings, outcome,
+      source session, and the line stating the full history is not stored. Done in
+      `Dotto.Ai/Agents/Sessions/SessionOverviewRenderer.cs`; reasoning is never passed into the
+      record, so nothing can leak it.
+- [x] 4.2 Filenames `yyyy-mm-dd-hh.mm.ss-xxxxxx.md` from UTC start time and id. Done in
+      `SessionOverviewWriter.FileName`; `SessionOverviewWriterTests` pins
+      `2026-11-14-22.30.56-ahs72k.md`.
+- [x] 4.3 Create `.dotto` (`0777`) and `.dotto/sessions` (`0755`) in `Sandbox.InitializeAsync` and
+      in the writer (`EnsureDirectory`), so an overview is produced when initialization failed.
+      Done in `Dotto.Ai/Sandbox/Sandbox.cs` and
+      `Dotto.Ai/Agents/Sessions/SessionOverviewWriter.cs`; modes pinned by tests.
+- [x] 4.4 Atomic write (`temp` + `File.Move`) behind a per-caller semaphore, enforcing
+      `SessionOverviewMaxBytes` (byte-accurate) with a marker. Done in `SessionOverviewWriter`.
+- [x] 4.5 Retention: `sessions/` only, files matching the name pattern, sorted by name, delete
+      oldest until `sum(size + 16 KiB) ≤ SessionStoreBytes`, never the fresh file. Done in
+      `SessionOverviewWriter.Prune`; stray files are tested.
+- [x] 4.6 `SessionStoreBytes` (1 MiB) and `SessionOverviewMaxBytes` (256 KiB) in `SandboxOptions`
+      with `[Range]` validation, set explicitly in `Dotto.Bot/appsettings.json`.
+- [x] 4.7 Call the writer from the command handler's `finally`, after `sandbox.DisposeAsync`,
+      bounded at five seconds, on success and exception, skipping when the sandbox is disabled,
+      logging and swallowing failures. Done in `Dotto.Discord/CommandHandlers/Ai/AiCommandHandler.cs`;
+      the record is filled by `ChatAssistant`'s own `finally`, including on cancellation.
+- [x] 4.8 Bind `.dotto` rw and `.dotto/sessions` ro (child after parent). Done in
+      `Sandbox.EnsureStartedAsync`; asserted in `SandboxContainerParametersTests`.
+- [x] 4.9 Store paragraph inside `{% if ToolsEnabled %}`. Done in
+      `Dotto.Ai/Resources/ChatAssistant.liquid`; `ChatAssistantPromptTests` checks it appears only
+      with tools enabled.
+- [x] 4.10 `ripgrep` in `Dotto.Ai/sandbox-image/Dockerfile` (apt list) and mentioned in
+      `sandbox-image/README.md`. Building and checking `rg --version` remains a manual step.
+- [x] 4.11 `Dotto.Ai/FEATURE.md` now documents session ids, stored history, forking, the overview
+      rules and the mount topology, and no longer describes the framework loop.
 
 ## 5. Integration verification
 

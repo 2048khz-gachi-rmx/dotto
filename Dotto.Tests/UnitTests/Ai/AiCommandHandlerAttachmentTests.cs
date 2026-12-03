@@ -1,12 +1,14 @@
 ﻿using System.Text;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
 using Dotto.Application.Abstractions.Upload;
 using Dotto.Application.Configuration;
 using Dotto.Discord.CommandHandlers.Ai;
 using Dotto.Tests.Mocks;
+using Microsoft.Extensions.Logging.Abstractions;
 using NetCord;
 using NetCord.Gateway;
 using NSubstitute;
@@ -42,6 +44,8 @@ public class AiCommandHandlerAttachmentTests
             interactionConfiguration: Substitute.For<IInteractionConfiguration>(),
             dbContext: null!,
             dateTimeProvider: null!,
+            overviewWriter: Substitute.For<ISessionOverviewWriter>(),
+            logger: NullLogger<AiCommandHandler>.Instance,
             uploadService: uploadService);
 
     private static AgentAttachment Attachment(string fileName, long length, string? sourcePath = null)
@@ -267,7 +271,9 @@ public class AiCommandHandlerAttachmentTests
             gateway: Gateway,
             interactionConfiguration: FixedSettings(maxAttachments),
             dbContext: null!,
-            dateTimeProvider: null!)
+            dateTimeProvider: null!,
+            overviewWriter: Substitute.For<ISessionOverviewWriter>(),
+            logger: NullLogger<AiCommandHandler>.Instance)
     {
         internal override ulong? SelfUserId => SelfId;
 

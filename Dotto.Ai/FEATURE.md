@@ -23,21 +23,23 @@ consumer and tool free of scope-management boilerplate.
 
 `Agents/Base/` — `AgentContext` (base record for invocation data),
 `ContextAccessor` (scoped holder described above), `AgentProgress` (turn budget
-and tool call log), `TurnTrackerChatClient` (counts model requests, feeds the
-progress record), attachments and notes.
+and tool call log, including each call's complete arguments for the overview),
+`SessionIds`, `SessionHistorySerializer`, attachments and notes.
 
 `Agents/ChatAssistant/` — the chat assistant: `ChatAssistant` (entry point),
 `ChatAssistantContext`, `ChatAssistantResponse`.
 
+`Agents/Sessions/` — the model-facing overview store: `SessionOverview` (the
+run record, filled even when the run throws), `SessionOverviewRenderer`,
+`SessionOverviewWriter` (filesystem, retention, per-caller gate).
+
 `Agents/IAiAgentFactory.cs` — builds the `IChatClient` from the effective
-`AiSettings` (per-assistant values override the top-level ones) and the `AIAgent`
-with our own `FunctionInvokingChatClient`, so the iteration cap is
-`MaxTurns` + headroom and the framework's default 40-turn cap never bites first.
-Sandbox-backed tools are dropped when the sandbox is disabled.
+`AiSettings` (per-assistant values override the top-level ones) and the run's
+tools, including the per-run `ForkSession` tool. The loop itself is
+`AgentLoop/AgentLoopRunner`, not the framework's invoker.
 
 `Tools/` — `ToolAttribute` plus reflection-based discovery, `DiscordTools`,
-`TerminalTools`, `TurnLimitedAIFunction` (refuses calls once the turn budget is
-spent), and tool result records.
+`TerminalTools`, `ForkSessionTool`, and tool result records.
 
 `Prompts/` — `IPromptProvider`, `PromptSource`, `PromptTemplateCache`,
 `PromptTemplate`, and the embedded `Resources/ChatAssistant.liquid`.
@@ -63,9 +65,62 @@ the sandbox services.
    `IAiAgentFactory` for an agent.
 4. `ContextAccessor` is populated before the run, so tools resolved from the
    same scope can enforce access control and read the turn budget.
-5. The agent runs; `TurnLimitedAIFunction` refuses tool calls past the budget and
-   tells the model to answer with what it has. Attachments produced by tools ride
-   back on the response; the consumer materializes them and disposes the sandbox.
+5. `AgentLoopRunner` runs the conversation; `BudgetHooks` refuses tool calls
+   past the budget and tells the model to answer with what it has, `ForkHooks`
+   swaps the conversation at the start of the next turn when the model forked,
+   and `SessionHistoryHooks` stores the finished conversation. Attachments
+   produced by tools ride back on the response; the consumer materializes them,
+   disposes the sandbox, then writes the session overview.
+
+## Sessions
+
+Every run gets a six-character base62 id, minted per author against
+`ISessionHistoryStore` (three attempts, then an unverified id rather than failing
+the run). The answer footer ends with `· <id>`; that id is the key of the stored
+conversation, so a later run can continue it with `ForkSession`.
+
+Stored history lives in `SessionHistories` (`AuthorId`, `SessionId`, `Data` as
+`jsonb`, `CreatedOn`), one insert-only row per run written in `OnRunCompleted`
+on success, failure and cancellation, skipped when the run never reached the
+assistant. Only a retry of the same run (same `CreatedOn`) may replace its own
+row. The payload is the conversation serialized with
+`AIJsonUtilities.DefaultOptions`, verbatim; provider raw representations do not
+round-trip, so a restored session is same-model only.
+
+Forking is per run: `ForkSessionTool` loads the conversation by
+`(authorId, sessionId)` into a `SessionForkFeature` on `AgentRun.Features`, and
+`ForkHooks` applies it at the `OnRequest` step of the next turn — current system
+prompt first, the stored messages verbatim, then a user-role `<system>` notice
+listing what was replaced. A trailing assistant message whose tool calls have no
+results is dropped. One fork per run; a run that ends right after calling the
+tool does not fork.
+
+## Session overviews
+
+Each run that reaches the assistant also leaves an abbreviated markdown file for
+the model to browse later; the full conversation stays in the database.
+
+- Written by `SessionOverviewWriter` from the command handler's `finally`,
+  after the sandbox is disposed, on success and failure, with a five-second
+  bound and every failure logged rather than surfaced.
+- `yyyy-mm-dd-hh.mm.ss-xxxxxx.md` (UTC start time, then the session id), so
+  filename order is age order.
+- Header: id, caller, channel, guild, start, duration, turns, outcome, source
+  session when forked, warnings and the error line when there was one. Then the
+  prompt, the complete answer, and one entry per tool call with arguments clipped
+  at 800 characters and output at 2000, each marked `[truncated]`. No reasoning.
+  The file says the full conversation is not stored there.
+- Mounts: `<storage>/.dotto` read-write for the model's own files,
+  `<storage>/.dotto/sessions` read-only, created by both the sandbox and the
+  writer (mode `0777` and `0755`) so an overview exists even if the sandbox
+  never started.
+- Retention: after each write, oldest-first by filename until
+  `sum(size + 16 KiB) ≤ Ai:Sandbox:SessionStoreBytes` (1 MiB default); only
+  files matching the name pattern are considered, the fresh file is never
+  deleted, and unrelated files are left alone. `SessionOverviewMaxBytes`
+  (256 KiB default) caps one file.
+- The prompt describes the store inside the tools section, and the sandbox image
+  ships `ripgrep` so the model can search it.
 
 ## Configuration
 
@@ -74,9 +129,10 @@ the sandbox services.
 `TranscriptTurns`, plus per-assistant `Model`/`BaseUrl`/`ApiKey` overrides), and
 `Prompts`.
 
-`Ai:Sandbox` — sandbox image, limits, DNS, and network. Read once at startup:
-it is instance-wide on purpose, so a guild cannot move its sandbox onto a
-different network or path.
+`Ai:Sandbox` — sandbox image, limits, DNS, and network, plus
+`SessionStoreBytes` and `SessionOverviewMaxBytes` for the overview store. Read
+once at startup: it is instance-wide on purpose, so a guild cannot move its
+sandbox onto a different network or path.
 
 The `Ai` section is resolved per interaction, so any of its keys (including
 `Ai:Prompts:*`) can be overridden at guild, channel, or user scope with

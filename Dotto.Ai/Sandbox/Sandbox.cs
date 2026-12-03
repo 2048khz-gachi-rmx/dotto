@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Docker.DotNet;
 using Docker.DotNet.Models;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Settings;
 using Dotto.Common;
 using Microsoft.Extensions.Logging;
@@ -98,6 +99,10 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
             }
 
             _metadata = new SandboxMetadata(sessionId, callerId, storageDir);
+
+            // Present before the container exists: the overview writer must work even if the
+            // sandbox never starts, and the model gets .dotto writable with sessions/ read-only.
+            EnsureOverviewDirectories(storageDir);
         }
         finally
         {
@@ -129,6 +134,14 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
         _ipcDir = UseUnixSocket ? PrepareIpcDirectory(meta.SessionId) : null;
 
         var binds = new List<string> { $"{meta.HostStorageDir}:/storage" };
+
+        // Parent before child: .dotto stays writable for the model's own files, sessions/ is
+        // mounted read-only over it so a stored overview cannot be edited or deleted inside.
+        var dottoDir = Path.Combine(meta.HostStorageDir, SessionOverviewWriter.StoreDirectoryName);
+        var sessionsDir = Path.Combine(dottoDir, SessionOverviewWriter.SessionsDirectoryName);
+        binds.Add($"{dottoDir}:/storage/{SessionOverviewWriter.StoreDirectoryName}");
+        binds.Add($"{sessionsDir}:/storage/{SessionOverviewWriter.StoreDirectoryName}" +
+                  $"/{SessionOverviewWriter.SessionsDirectoryName}:ro");
         if (_ipcDir != null)
         {
             binds.Add($"{_ipcDir}:{SocketMountPath}");
@@ -300,6 +313,31 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
     {
         if (!_options.Enabled)
             throw new SandboxDisabledException();
+    }
+
+    /// <summary>
+    /// Creates .dotto (world-writable: the sandbox runs as a non-root user) and sessions/
+    /// (traversable but not writable) inside a caller's storage. Idempotent, and shared with the
+    /// overview writer so a store created by either path looks the same.
+    /// </summary>
+    private static void EnsureOverviewDirectories(string storageDir)
+    {
+        var store = Path.Combine(storageDir, SessionOverviewWriter.StoreDirectoryName);
+        var sessions = Path.Combine(store, SessionOverviewWriter.SessionsDirectoryName);
+
+        Directory.CreateDirectory(sessions);
+
+        if (OperatingSystem.IsWindows())
+            return;
+
+        File.SetUnixFileMode(store,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
+        File.SetUnixFileMode(sessions,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
 
     /// <summary>Creates the per-session IPC directory, mode 0777 for the non-root sandbox user.</summary>
