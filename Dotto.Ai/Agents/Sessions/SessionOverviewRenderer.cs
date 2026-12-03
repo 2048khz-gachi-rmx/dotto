@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 
 namespace Dotto.Ai.Agents.Sessions;
 
@@ -11,73 +10,106 @@ namespace Dotto.Ai.Agents.Sessions;
 public static class SessionOverviewRenderer
 {
     /// <summary>Characters kept from one call's arguments.</summary>
-    public const int ArgumentsClip = 800;
+    public const int ArgumentsClip = 500;
 
     /// <summary>Characters kept from one call's output.</summary>
-    public const int OutputClip = 2000;
+    public const int OutputClip = 1000;
 
     private const string Clipped = "\n[truncated]";
 
     public static string Render(SessionOverview overview)
     {
-        var builder = new StringBuilder();
+        var lines = new List<string>
+        {
+            $"# Session {overview.SessionId}",
+            string.Empty,
+            $"- Caller: {overview.CallerName} ({overview.CallerId})",
+            $"- Channel: {overview.ChannelId}",
+            $"- Guild: {Guild(overview.GuildId)}",
+            $"- Started: {Timestamp(overview.StartedUtc)} UTC",
+            $"- Duration: {overview.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)}s",
+            $"- Turns: {overview.Turns}",
+            $"- Outcome: {Describe(overview.Outcome)}"
+        };
 
-        builder.Append("# Session ").Append(overview.SessionId).Append('\n').Append('\n');
-        builder.Append("- Caller: ").Append(overview.CallerName)
-            .Append(" (").Append(overview.CallerId).Append(')').Append('\n');
-        builder.Append("- Channel: ").Append(overview.ChannelId).Append('\n');
-        builder.Append("- Guild: ").Append(overview.GuildId == 0 ? "direct message" : overview.GuildId)
-            .Append('\n');
-        builder.Append("- Started: ")
-            .Append(overview.StartedUtc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture))
-            .Append(" UTC\n");
-        builder.Append("- Duration: ")
-            .Append(Math.Round(overview.Duration.TotalSeconds, 1).ToString(CultureInfo.InvariantCulture))
-            .Append("s\n");
-        builder.Append("- Turns: ").Append(overview.Turns).Append('\n');
-        builder.Append("- Outcome: ").Append(Describe(overview.Outcome)).Append('\n');
         if (overview.SourceSessionId is { } source)
-            builder.Append("- Source session: ").Append(source).Append('\n');
+            lines.Add($"- Source session: {source}");
         if (overview.Error is { } error)
-            builder.Append("- Error: ").Append(OnOneLine(error)).Append('\n');
+            lines.Add($"- Error: {OnOneLine(error)}");
         if (overview.Warnings.Count > 0)
         {
-            builder.Append("- Warnings:\n");
-            foreach (var warning in overview.Warnings)
-                builder.Append("  - ").Append(OnOneLine(warning)).Append('\n');
+            lines.Add("- Warnings:");
+            lines.AddRange(overview.Warnings.Select(warning => $"  - {OnOneLine(warning)}"));
         }
 
-        // Stated before the body: a per-file cap truncates the tail, and the reader must still
-        // learn that the full conversation is not in this file.
-        builder.Append('\n').Append("This is an abbreviated overview; the session's full ")
-            .Append("conversation is not stored in this file — it lives in the bot's database ")
-            .Append("under the id above and can be continued with the ForkSession tool.\n");
+        lines.AddRange(
+        [
+            string.Empty,
+            // Stated before the body: a per-file cap truncates the tail, and the reader must still
+            // learn that the full conversation is not in this file.
+            "This is an abbreviated overview; the session's full conversation is not stored in this file.",
+            $"It is in the bot's database and can be continued with the ForkSession tool using ID `{overview.SessionId}`.",
+            string.Empty,
+            "## Prompt",
+            string.Empty,
+            overview.Prompt.Trim(),
+            string.Empty,
+            "## Answer",
+            string.Empty,
+            overview.Answer.Trim(),
+            string.Empty,
+            $"## Tool calls ({overview.Calls.Count})"
+        ]);
 
-        builder.Append('\n').Append("## Prompt\n\n").Append(overview.Prompt.Trim()).Append('\n');
-        builder.Append('\n').Append("## Answer\n\n").Append(overview.Answer.Trim()).Append('\n');
-
-        builder.Append('\n').Append("## Tool calls (").Append(overview.Calls.Count).Append(")\n");
         if (overview.Calls.Count == 0)
-            builder.Append('\n').Append("None.\n");
+            lines.AddRange([string.Empty, "None."]);
+        else
+            lines.AddRange(overview.Calls.SelectMany((call, index) => CallLines(call, index)));
 
-        for (var i = 0; i < overview.Calls.Count; i++)
+        return string.Join('\n', lines) + '\n';
+    }
+
+    private static IEnumerable<string> CallLines(SessionOverviewCall call, int index)
+    {
+        var title = $"### {index + 1}. {call.ToolName}";
+        if (call.Turn > 0)
+            title += $" (turn {call.Turn})";
+        if (!call.Executed)
+            title += " — refused: turn limit";
+        else if (call.Failed)
+            title += " — failed";
+
+        yield return string.Empty;
+        yield return title;
+        foreach (var line in BlockLines("Arguments", Clip(call.Arguments, ArgumentsClip)))
+            yield return line;
+        foreach (var line in BlockLines("Output", Clip(call.Output, OutputClip)))
+            yield return line;
+    }
+
+    private static IEnumerable<string> BlockLines(string label, string content)
+    {
+        yield return string.Empty;
+        yield return $"{label}:";
+        yield return string.Empty;
+
+        if (content.Length == 0)
         {
-            var call = overview.Calls[i];
-            builder.Append('\n').Append("### ").Append(i + 1).Append(". ").Append(call.ToolName);
-            if (call.Turn > 0)
-                builder.Append(" (turn ").Append(call.Turn).Append(')');
-            if (!call.Executed)
-                builder.Append(" — refused: turn limit");
-            else if (call.Failed)
-                builder.Append(" — failed");
-            builder.Append('\n');
-
-            AppendBlock(builder, "Arguments", Clip(call.Arguments, ArgumentsClip));
-            AppendBlock(builder, "Output", Clip(call.Output, OutputClip));
+            yield return "(empty)";
+            yield break;
         }
 
-        return builder.ToString();
+        var fence = FenceFor(content);
+        yield return $"{fence}text";
+        yield return content;
+        yield return fence;
     }
+
+    private static string Guild(ulong guildId) =>
+        guildId == 0 ? "direct message" : guildId.ToString(CultureInfo.InvariantCulture);
+
+    private static string Timestamp(DateTime utc) =>
+        utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     private static string Describe(SessionOverviewOutcome outcome) => outcome switch
     {
@@ -88,19 +120,6 @@ public static class SessionOverviewRenderer
         SessionOverviewOutcome.HookFailure => "hook failure",
         _ => "error"
     };
-
-    private static void AppendBlock(StringBuilder builder, string label, string content)
-    {
-        builder.Append('\n').Append(label).Append(":\n\n");
-        if (content.Length == 0)
-        {
-            builder.Append("(empty)\n");
-            return;
-        }
-
-        var fence = FenceFor(content);
-        builder.Append(fence).Append("text\n").Append(content).Append('\n').Append(fence).Append('\n');
-    }
 
     /// <summary>A fence longer than any backtick run in the content, so the block cannot close early.</summary>
     private static string FenceFor(string content)
@@ -116,13 +135,10 @@ public static class SessionOverviewRenderer
         return new string('`', Math.Max(3, longest + 1));
     }
 
-    private static string Clip(string content, int maxLength)
-    {
-        if (content.Length <= maxLength)
-            return content;
-
-        return string.Concat(content.AsSpan(0, maxLength).TrimEnd(), Clipped);
-    }
+    private static string Clip(string content, int maxLength) =>
+        content.Length <= maxLength
+            ? content
+            : string.Concat(content.AsSpan(0, maxLength).TrimEnd(), Clipped);
 
     private static string OnOneLine(string text) =>
         string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

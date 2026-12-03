@@ -12,10 +12,9 @@ namespace Dotto.Ai.Agents.Sessions;
 /// Writes `<StorageBasePath>/<callerId>/.dotto/sessions/<yyyy-MM-dd-HH.mm.ss>-<id>.md` and keeps
 /// the store within its byte budget.
 /// <para>
-/// The directories are created through <see cref="SessionOverviewStore"/> rather than assumed to
-/// exist: the writer must not depend on a container having started. Writes are atomic and
-/// serialized per caller, because two runs for one caller finishing together must not interleave a
-/// temp file and a prune.
+/// Directories come from <see cref="SessionOverviewDirectory"/> rather than being assumed to
+/// exist, because the sandbox may never have started. Writes are atomic and serialized per caller:
+/// two runs for one caller finishing together must not interleave a temp file and a prune.
 /// </para>
 /// </summary>
 public sealed class SessionOverviewWriter(
@@ -40,20 +39,18 @@ public sealed class SessionOverviewWriter(
 
         var callerStorage = Path.Combine(
             settings.StorageBasePath, overview.CallerId.ToString(CultureInfo.InvariantCulture));
-        var directory = SessionOverviewStore.SessionsPath(callerStorage);
-        var gate = CallerGates.GetOrAdd(overview.CallerId, static _ => new SemaphoreSlim(1, 1));
 
+        var gate = CallerGates.GetOrAdd(overview.CallerId, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try
         {
-            SessionOverviewStore.Ensure(callerStorage);
+            SessionOverviewDirectory.Ensure(callerStorage);
 
-            var fileName = FileName(overview);
-            var path = Path.Combine(directory, fileName);
-            var content = Clip(SessionOverviewRenderer.Render(overview), settings.SessionOverviewMaxBytes);
+            var path = Path.Combine(SessionOverviewDirectory.SessionsPath(callerStorage), FileName(overview));
+            var content = ClipToBytes(SessionOverviewRenderer.Render(overview), settings.SessionOverviewMaxBytes);
 
-            await WriteAtomicallyAsync(directory, path, content, cancellationToken);
-            Prune(directory, path, settings.SessionStoreBytes);
+            await WriteAtomicallyAsync(path, content, cancellationToken);
+            Prune(Path.GetDirectoryName(path)!, path, settings.SessionStoreBytes);
 
             logger.LogInformation(
                 "Wrote session overview {SessionId} to {Path} ({Bytes} bytes)",
@@ -72,15 +69,17 @@ public sealed class SessionOverviewWriter(
             $"{overview.StartedUtc:yyyy-MM-dd-HH.mm.ss}-{overview.SessionId}.md");
 
     private static async Task WriteAtomicallyAsync(
-        string directory, string path, string content, CancellationToken cancellationToken)
+        string path, string content, CancellationToken cancellationToken)
     {
-        var temp = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        var temp = Path.Combine(
+            Path.GetDirectoryName(path)!, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+
         try
         {
             await File.WriteAllTextAsync(temp, content, cancellationToken);
 
             if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(temp, SessionOverviewStore.OverviewFileMode);
+                File.SetUnixFileMode(temp, SessionOverviewDirectory.OverviewFileMode);
 
             File.Move(temp, path, overwrite: true);
         }
@@ -98,81 +97,91 @@ public sealed class SessionOverviewWriter(
     /// </summary>
     private void Prune(string directory, string justWritten, long budgetBytes)
     {
-        try
+        var files = OverviewsOldestFirst(directory);
+        var charges = files.ToDictionary(file => file, RetentionCharge);
+
+        var total = charges.Values.Sum();
+        foreach (var file in files)
         {
-            var files = Directory.EnumerateFiles(directory)
-                .Where(file => OverviewFileName.IsMatch(Path.GetFileName(file)))
-                .OrderBy(file => Path.GetFileName(file), StringComparer.Ordinal)
-                .ToList();
+            if (total <= budgetBytes)
+                return;
 
-            var charged = files.ToDictionary(file => file, Charge);
+            if (string.Equals(file, justWritten, StringComparison.Ordinal))
+                continue;
 
-            var total = charged.Values.Sum();
-            foreach (var file in files)
-            {
-                if (total <= budgetBytes)
-                    break;
-
-                if (string.Equals(file, justWritten, StringComparison.Ordinal))
-                    continue;
-
-                try
-                {
-                    File.Delete(file);
-                    total -= charged[file];
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    // A file we cannot remove still occupies the store; the next write retries.
-                    logger.LogWarning(ex, "Could not prune session overview {Path}", file);
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            logger.LogWarning(ex, "Could not prune session overviews in {Directory}", directory);
-        }
-
-        long Charge(string file)
-        {
-            try
-            {
-                return new FileInfo(file).Length + RetentionFloorBytes;
-            }
-            catch (Exception)
-            {
-                // Unknown size: charge the floor and let the delete attempt decide.
-                return RetentionFloorBytes;
-            }
+            if (TryDelete(file))
+                total -= charges[file];
         }
     }
 
-    private static string Clip(string content, long maxBytes)
+    private List<string> OverviewsOldestFirst(string directory)
     {
-        if (maxBytes <= 0)
+        try
+        {
+            return Directory.EnumerateFiles(directory)
+                .Where(file => OverviewFileName.IsMatch(Path.GetFileName(file)))
+                .OrderBy(Path.GetFileName, StringComparer.Ordinal)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not list session overviews in {Directory}", directory);
+            return [];
+        }
+    }
+
+    private bool TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A file we cannot remove still occupies the store; the next write retries.
+            logger.LogWarning(ex, "Could not prune session overview {Path}", file);
+            return false;
+        }
+    }
+
+    private static long RetentionCharge(string file)
+    {
+        try
+        {
+            return new FileInfo(file).Length + RetentionFloorBytes;
+        }
+        catch (Exception)
+        {
+            // Unknown size: charge the floor and let the delete attempt decide.
+            return RetentionFloorBytes;
+        }
+    }
+
+    /// <summary>
+    /// Cuts on a whole character, since the cap is a byte budget and a multi-byte character must
+    /// not be split. The marker is reserved before cutting so it always fits.
+    /// </summary>
+    private static string ClipToBytes(string content, long maxBytes)
+    {
+        if (maxBytes <= 0 || Encoding.UTF8.GetByteCount(content) <= maxBytes)
             return content;
 
-        if (Encoding.UTF8.GetByteCount(content) <= maxBytes)
-            return content;
-
-        var marker = "\n\n[truncated: overview exceeded " +
-                     maxBytes.ToString(CultureInfo.InvariantCulture) + " bytes]";
-
+        var marker = $"\n\n[truncated: overview exceeded {maxBytes.ToString(CultureInfo.InvariantCulture)} bytes]";
         var budget = maxBytes - Encoding.UTF8.GetByteCount(marker);
         if (budget <= 0)
             return marker;
 
-        // Longest prefix that fits, found by bisection so a multi-byte character is never split.
-        int low = 0, high = content.Length;
-        while (low < high)
+        var bytes = Encoding.UTF8.GetBytes(content);
+        var length = (int)Math.Min(budget, bytes.Length);
+
+        // A continuation byte (10xxxxxx) would split the character before it; step back to its lead.
+        if (length < bytes.Length)
         {
-            var middle = (low + high + 1) / 2;
-            if (Encoding.UTF8.GetByteCount(content.AsSpan(0, middle)) <= budget)
-                low = middle;
-            else
-                high = middle - 1;
+            while (length > 0 && (bytes[length] & 0xC0) == 0x80)
+                length--;
         }
 
-        return string.Concat(content.AsSpan(0, low).TrimEnd(), marker);
+        return string.Concat(Encoding.UTF8.GetString(bytes, 0, length).TrimEnd(), marker);
     }
 }

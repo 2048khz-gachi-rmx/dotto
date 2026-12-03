@@ -33,12 +33,10 @@ public class ChatAssistant(
         // The boundary already set this interaction's scope, so this is the same cached
         // snapshot the command handler resolved (no second query, no divergent values).
         var settings = await configuration.GetCurrentAsync<AiSettings>(cancellationToken);
+        var options = sandboxOptions.Value;
 
         context.SessionId = GenerateSessionId(context);
-
         accessor.Set(context);
-
-        var options = sandboxOptions.Value;
 
         var startTime = DateTime.UtcNow;
         logger.LogInformation(
@@ -47,156 +45,195 @@ public class ChatAssistant(
 
         // Storage eagerly, container lazily.
         if (options.Enabled)
-        {
             await sandbox.InitializeAsync(context.SessionId, context.CallerId, cancellationToken);
-            logger.LogInformation("Initialized sandbox metadata for session {SessionId}", context.SessionId);
-        }
 
-        var prompt = LastUserText(context.Messages);
-        var fork = new SessionForkFeature();
-
-        SessionOverview? overview = null;
-        AgentRun? run = null;
-        AgentProgress? progress = null;
-        Exception? exception = null;
-
+        var state = new RunState();
         try
         {
-            var systemPrompt = await BuildSystemPromptAsync(
-                context, options.Enabled, settings.ChatAssistant.Steering.Enabled, cancellationToken);
-            if (systemPrompt != null)
-                context.Messages.Insert(0, new ChatMessage(ChatRole.System, systemPrompt));
-
-            var sessionId = await SessionIds.MintAsync(sessionStore, context.CallerId, cancellationToken);
-            var createdAt = DateTime.UtcNow;
-
-            // Created here rather than in the finally: a run that never reaches the assistant has
-            // no stored row and therefore no overview, and this is the record the command handler
-            // persists once the sandbox is gone.
-            overview = new SessionOverview
-            {
-                SessionId = sessionId,
-                CallerId = context.CallerId,
-                CallerName = context.CallerName,
-                ChannelId = context.ChannelId,
-                GuildId = context.GuildId,
-                StartedUtc = startTime,
-                Prompt = prompt
-            };
-            context.Overview = overview;
-
-            run = new AgentRun
-            {
-                Messages = [.. context.Messages],
-                Options = new ChatOptions()
-            };
-
-            run.Features.Set(fork);
-
-            var queue = new SteeringQueue();
-            var steeringEnabled = settings.ChatAssistant.Steering.Enabled;
-            using var steeringRegistration = steeringEnabled
-                ? steering.Register(context.ChannelId, queue)
-                : null;
-
-            run.Tools = agentFactory.BuildTools(run, context.CallerId);
-
-            // A caller that passed no progress record still gets the turn budget; it is just not
-            // visible to anyone.
-            progress = context.Progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns);
-
-            // Order matters: the fork replaces the conversation, so its step must run before
-            // steering appends what arrived during the run — otherwise a drained message is
-            // thrown away by the swap.
-            var hooks = new List<IAgentLoopHooks>
-            {
-                new BudgetHooks(() => progress),
-                new ForkHooks(fork)
-            };
-
-            if (steeringEnabled)
-                hooks.Add(new SteeringHooks(queue));
-
-            hooks.Add(new SessionHistoryHooks(sessionStore, context.CallerId, sessionId, createdAt, logger));
-
-            await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)
-                .RunAsync(cancellationToken);
-
-            var finalMessage = run.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant);
-            var text = finalMessage?.Text;
-
-            // A run can only end this way if the framework stopped invoking tools mid-call (its
-            // iteration cap) or a provider returned a call without content. Say so instead of
-            // handing the user an empty message or a leaked tool call.
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                logger.LogWarning(
-                    "Session {SessionId} ended without answer text (final contents: {Contents})",
-                    context.SessionId,
-                    string.Join(", ", finalMessage?.Contents.Select(content => content.GetType().Name) ?? []));
-                text = NoAnswerText;
-            }
-
-            var assistantResponse = new ChatAssistantResponse()
-            {
-                Response = text,
-                SessionId = sessionId,
-                Attachments = context.Attachments
-            };
-
-            var duration = DateTime.UtcNow - startTime;
-            assistantResponse.Duration = duration;
-            logger.LogInformation(
-                "Session {SessionId} completed in {Duration}s",
-                context.SessionId, duration.TotalSeconds);
-
-            return assistantResponse;
+            return await RunAsync(context, settings, options, startTime, state, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            exception = ex;
-
-            // Only on failure: the invoker owns the container.
-            context.Attachments.ForEach(att => att.Stream.Dispose());
-            context.Attachments.Clear();
-
-            if (overview != null)
-            {
-                // The exception is the authority here: a cleanup hook can throw after the loop
-                // already recorded Answered, and a cancelled run arrives as an exception too.
-                overview.Outcome = OutcomeOf(ex, run?.StopReason);
-                overview.Error = overview.Outcome == SessionOverviewOutcome.Cancelled
-                    ? null
-                    : $"{ex.GetType().Name}: {ex.Message}";
-            }
-
+            Fail(context, state, exception);
             throw;
         }
         finally
         {
-            var totalDuration = DateTime.UtcNow - startTime;
+            Finish(context, state, startTime);
+        }
+    }
 
-            if (overview != null)
+    private async Task<ChatAssistantResponse> RunAsync(
+        ChatAssistantContext context,
+        AiSettings settings,
+        SandboxOptions options,
+        DateTime startTime,
+        RunState state,
+        CancellationToken cancellationToken)
+    {
+        await ApplySystemPromptAsync(context, settings, options, cancellationToken);
+
+        var overview = await CreateOverviewAsync(context, state, startTime, cancellationToken);
+        state.Overview = overview;
+        context.Overview = overview;
+
+        var run = state.Run = BuildRun(context, state);
+
+        var queue = new SteeringQueue();
+        var steeringEnabled = settings.ChatAssistant.Steering.Enabled;
+        using var registration = steeringEnabled ? steering.Register(context.ChannelId, queue) : null;
+
+        // A caller that passed no progress record still gets the turn budget; it is just not
+        // visible to anyone.
+        state.Progress = context.Progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns);
+
+        // Order matters: the fork replaces the conversation, so its step must run before steering
+        // appends what arrived during the run — otherwise a drained message is thrown away by the
+        // swap.
+        var hooks = new List<IAgentLoopHooks>
+        {
+            new BudgetHooks(() => state.Progress!),
+            new ForkHooks(state.Fork)
+        };
+
+        if (steeringEnabled)
+            hooks.Add(new SteeringHooks(queue));
+
+        hooks.Add(new SessionHistoryHooks(
+            sessionStore, context.CallerId, overview.SessionId, state.CreatedUtc, logger));
+
+        await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)
+            .RunAsync(cancellationToken);
+
+        return Respond(context, run, startTime);
+    }
+
+    private async Task ApplySystemPromptAsync(
+        ChatAssistantContext context, AiSettings settings, SandboxOptions options, CancellationToken cancellationToken)
+    {
+        var prompt = await RenderSystemPromptAsync(
+            context, options.Enabled, settings.ChatAssistant.Steering.Enabled, cancellationToken);
+
+        if (prompt != null)
+            context.Messages.Insert(0, new ChatMessage(ChatRole.System, prompt));
+    }
+
+    private async Task<SessionOverview> CreateOverviewAsync(
+        ChatAssistantContext context, RunState state, DateTime startTime, CancellationToken cancellationToken)
+    {
+        var sessionId = await SessionIds.MintAsync(sessionStore, context.CallerId, cancellationToken);
+
+        // The stored row's own timestamp, distinct from StartedUtc: it is what tells a retry of
+        // the same run from a different run writing the same id.
+        state.CreatedUtc = DateTime.UtcNow;
+
+        // Recorded before the run starts: the command handler persists whatever exists once the
+        // sandbox is gone, and a run that never reaches the assistant has no stored row at all.
+        return new SessionOverview
+        {
+            SessionId = sessionId,
+            CallerId = context.CallerId,
+            CallerName = context.CallerName,
+            ChannelId = context.ChannelId,
+            GuildId = context.GuildId,
+            StartedUtc = startTime,
+            Prompt = LastUserText(context.Messages)
+        };
+    }
+
+    private AgentRun BuildRun(ChatAssistantContext context, RunState state)
+    {
+        var run = new AgentRun
+        {
+            Messages = [.. context.Messages],
+            Options = new ChatOptions()
+        };
+
+        run.Features.Set(state.Fork);
+        run.Tools = agentFactory.BuildTools(run, context.CallerId);
+        return run;
+    }
+
+    private ChatAssistantResponse Respond(ChatAssistantContext context, AgentRun run, DateTime startTime)
+    {
+        var duration = DateTime.UtcNow - startTime;
+        logger.LogInformation(
+            "Session {SessionId} completed in {Duration}s", context.SessionId, duration.TotalSeconds);
+
+        return new ChatAssistantResponse
+        {
+            Response = AnswerText(run, context.SessionId),
+            SessionId = context.SessionId,
+            Attachments = context.Attachments,
+            Duration = duration
+        };
+    }
+
+    private string AnswerText(AgentRun run, string sessionId)
+    {
+        var finalMessage = run.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant);
+        if (!string.IsNullOrWhiteSpace(finalMessage?.Text))
+            return finalMessage.Text;
+
+        // A run can only end this way if a provider returned a call without content, or a hook
+        // stopped it mid-call. Say so instead of handing the user an empty message or a leaked
+        // tool call.
+        logger.LogWarning(
+            "Session {SessionId} ended without answer text (final contents: {Contents})",
+            sessionId, string.Join(", ", finalMessage?.Contents.Select(content => content.GetType().Name) ?? []));
+
+        return NoAnswerText;
+    }
+
+    private void Fail(ChatAssistantContext context, RunState state, Exception exception)
+    {
+        state.Failure = exception;
+
+        // Only on failure: the invoker owns the container.
+        context.Attachments.ForEach(attachment => attachment.Stream.Dispose());
+        context.Attachments.Clear();
+
+        if (state.Overview is not { } overview)
+            return;
+
+        // The exception is the authority here: a cleanup hook can throw after the loop already
+        // recorded Answered, and a cancelled run arrives as an exception too.
+        overview.Outcome = OutcomeOf(exception, state.Run?.StopReason);
+        overview.Error = overview.Outcome == SessionOverviewOutcome.Cancelled
+            ? null
+            : $"{exception.GetType().Name}: {exception.Message}";
+    }
+
+    private void Finish(ChatAssistantContext context, RunState state, DateTime startTime)
+    {
+        var duration = DateTime.UtcNow - startTime;
+
+        if (state.Overview is { } overview)
+        {
+            overview.Duration = duration;
+            overview.SourceSessionId = state.Fork.AppliedSessionId;
+
+            if (state.Run is { } run)
             {
-                overview.Duration = totalDuration;
-                overview.Turns = progress?.Turns ?? 0;
-                overview.Answer =
-                    run?.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant)?.Text
-                    ?? string.Empty;
-                overview.Warnings = progress?.Warnings ?? [];
-                overview.Calls = progress?.Calls.Select(ToOverviewCall).ToArray() ?? [];
-                overview.SourceSessionId = fork.AppliedSessionId;
-
-                // Only when no exception escaped: otherwise the catch has already decided, and
-                // re-deriving from the stop reason would overwrite it (Answered after cleanup).
-                if (exception is null)
-                    overview.Outcome = OutcomeOf(run?.StopReason);
+                overview.Answer = run.Messages.LastOrDefault(message => message.Role == ChatRole.Assistant)?.Text
+                                  ?? string.Empty;
             }
 
-            logger.LogInformation(
-                "Session {SessionId} finished in {Duration}s",
-                context.SessionId, totalDuration.TotalSeconds);
+            if (state.Progress is { } progress)
+            {
+                overview.Turns = progress.Turns;
+                overview.Warnings = progress.Warnings;
+                overview.Calls = progress.Calls.Select(ToOverviewCall).ToArray();
+            }
+
+            // Only when no exception escaped: otherwise Fail has already decided, and re-deriving
+            // from the stop reason would overwrite it (Answered after a cleanup hook threw).
+            if (state.Failure is null)
+                overview.Outcome = OutcomeOf(state.Run?.StopReason);
         }
+
+        logger.LogInformation(
+            "Session {SessionId} finished in {Duration}s", context.SessionId, duration.TotalSeconds);
     }
 
     private static string LastUserText(IReadOnlyList<ChatMessage> messages) =>
@@ -243,7 +280,7 @@ public class ChatAssistant(
         return $"{context.CallerId}_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{sequence}";
     }
 
-    private async Task<string?> BuildSystemPromptAsync(
+    private async Task<string?> RenderSystemPromptAsync(
         ChatAssistantContext context, bool sandboxEnabled, bool steeringEnabled, CancellationToken ct)
     {
         var renderContext = BuildTemplateContext(context, sandboxEnabled, steeringEnabled);
@@ -252,8 +289,8 @@ public class ChatAssistant(
 
         if (prompt == null)
         {
-            // Running without instructions is rarely intended, and a casing or key-name
-            // mismatch used to be completely silent.
+            // Running without instructions is rarely intended, and a casing or key-name mismatch
+            // used to be completely silent.
             logger.LogWarning(
                 "No '{PromptKey}' prompt is configured under Ai:Prompts; running without a system prompt.",
                 DependencyInjection.ChatAssistantPromptKey);
@@ -277,5 +314,19 @@ public class ChatAssistant(
             ["ToolsEnabled"] = sandboxEnabled,
             ["SteeringEnabled"] = steeringEnabled
         };
+    }
+
+    /// <summary>
+    /// What the invocation accumulates. It is a class rather than locals because three places
+    /// need it: the run itself, the failure path, and the finalizer that fills in the overview.
+    /// </summary>
+    private sealed class RunState
+    {
+        public SessionForkFeature Fork { get; } = new();
+        public DateTime CreatedUtc { get; set; }
+        public SessionOverview? Overview { get; set; }
+        public AgentRun? Run { get; set; }
+        public AgentProgress? Progress { get; set; }
+        public Exception? Failure { get; set; }
     }
 }

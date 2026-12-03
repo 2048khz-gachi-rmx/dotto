@@ -36,7 +36,7 @@ public class SessionOverviewWriterTests
             Options.Create(options), NullLogger<SessionOverviewWriter>.Instance);
     }
 
-    private string StoreDirectory => SessionOverviewStore.SessionsPath(_root, CallerId);
+    private string StoreDirectory => SessionOverviewDirectory.SessionsPath(_root, CallerId);
 
     private static SessionOverview CreateOverview(
         string sessionId = "ahs72k",
@@ -199,7 +199,7 @@ public class SessionOverviewWriterTests
 
         var store = Path.GetDirectoryName(StoreDirectory)!;
 
-        File.GetUnixFileMode(store).ShouldBe(SessionOverviewStore.DirectoryMode);
-        File.GetUnixFileMode(StoreDirectory).ShouldBe(SessionOverviewStore.SessionsDirectoryMode);
+        File.GetUnixFileMode(store).ShouldBe(SessionOverviewDirectory.HiddenDirectoryMode);
+        File.GetUnixFileMode(StoreDirectory).ShouldBe(SessionOverviewDirectory.SessionsDirectoryMode);
     }
 }

@@ -3,18 +3,18 @@ using System.Globalization;
 namespace Dotto.Ai.Agents.Sessions;
 
 /// <summary>
-/// Where the overviews live and what their directories look like. One place, because the bot
-/// creates them (before the sandbox exists) and the sandbox mounts them: the two must agree on
-/// names and modes, and the sandbox runs as a different, non-root user.
+/// Where overviews live on disk, and how those directories are shaped. Two callers need it: the
+/// writer (which must work whether or not a container ever started) and the sandbox (which mounts
+/// the same directories, as a different, non-root user).
 /// </summary>
-public static class SessionOverviewStore
+public static class SessionOverviewDirectory
 {
-    /// <summary>Writable for the model's own files, beside the read-only store.</summary>
-    public const string DirectoryName = ".dotto";
+    /// <summary>Writable by the model for its own files; the overviews live one level down.</summary>
+    public const string HiddenDirectoryName = ".dotto";
 
     public const string SessionsDirectoryName = "sessions";
 
-    public const UnixFileMode DirectoryMode =
+    public const UnixFileMode HiddenDirectoryMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
         UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
@@ -29,7 +29,7 @@ public static class SessionOverviewStore
 
     /// <summary>The overview directory inside one caller's storage.</summary>
     public static string SessionsPath(string callerStorageDir) =>
-        Path.Combine(callerStorageDir, DirectoryName, SessionsDirectoryName);
+        Path.Combine(callerStorageDir, HiddenDirectoryName, SessionsDirectoryName);
 
     public static string SessionsPath(string storageBasePath, ulong callerId) =>
         SessionsPath(Path.Combine(storageBasePath, callerId.ToString(CultureInfo.InvariantCulture)));
@@ -43,7 +43,7 @@ public static class SessionOverviewStore
         if (OperatingSystem.IsWindows())
             return;
 
-        File.SetUnixFileMode(Path.GetDirectoryName(sessions)!, DirectoryMode);
+        File.SetUnixFileMode(Path.GetDirectoryName(sessions)!, HiddenDirectoryMode);
         File.SetUnixFileMode(sessions, SessionsDirectoryMode);
     }
 }
