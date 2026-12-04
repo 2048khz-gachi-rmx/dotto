@@ -15,6 +15,11 @@ public class ChatAssistantResponse
     public List<AgentAttachment> Attachments { get; set; } = [];
 
     /// <summary>
+    /// Six-character id the session is stored under, shown in the footer so a later turn can fork it.
+    /// </summary>
+    public string? SessionId { get; set; }
+
+    /// <summary>
     /// Wall-clock time the agent run took, used for the answer footer.
     /// </summary>
     public TimeSpan Duration { get; set; }

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Docker.DotNet;
 using Docker.DotNet.Models;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Settings;
 using Dotto.Common;
 using Microsoft.Extensions.Logging;
@@ -98,6 +99,10 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
             }
 
             _metadata = new SandboxMetadata(sessionId, callerId, storageDir);
+
+            // Present before the container exists: the overview writer must work even if the
+            // sandbox never starts, and the model gets .dotto writable with sessions/ read-only.
+            SessionOverviewDirectory.Ensure(storageDir);
         }
         finally
         {
@@ -129,6 +134,14 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
         _ipcDir = UseUnixSocket ? PrepareIpcDirectory(meta.SessionId) : null;
 
         var binds = new List<string> { $"{meta.HostStorageDir}:/storage" };
+
+        // Parent before child: .dotto stays writable for the model's own files, sessions/ is
+        // mounted read-only over it so a stored overview cannot be edited or deleted inside.
+        var dottoDir = Path.Combine(meta.HostStorageDir, SessionOverviewDirectory.HiddenDirectoryName);
+        var sessionsDir = SessionOverviewDirectory.SessionsPath(meta.HostStorageDir);
+        binds.Add($"{dottoDir}:/storage/{SessionOverviewDirectory.HiddenDirectoryName}");
+        binds.Add($"{sessionsDir}:/storage/{SessionOverviewDirectory.HiddenDirectoryName}" +
+                  $"/{SessionOverviewDirectory.SessionsDirectoryName}:ro");
         if (_ipcDir != null)
         {
             binds.Add($"{_ipcDir}:{SocketMountPath}");

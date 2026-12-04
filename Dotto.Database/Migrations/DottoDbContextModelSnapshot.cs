@@ -119,6 +119,27 @@ namespace Dotto.Infrastructure.Database.Migrations
 
                     b.ToTable("DownloadedMedia");
                 });
+
+            modelBuilder.Entity("Dotto.Domain.Entities.SessionHistory", b =>
+                {
+                    b.Property<decimal>("AuthorId")
+                        .HasColumnType("numeric(20,0)");
+
+                    b.Property<string>("SessionId")
+                        .HasMaxLength(6)
+                        .HasColumnType("character varying(6)");
+
+                    b.Property<DateTime>("CreatedOn")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Data")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("AuthorId", "SessionId");
+
+                    b.ToTable("SessionHistories", (string)null);
+                });
 #pragma warning restore 612, 618
         }
     }

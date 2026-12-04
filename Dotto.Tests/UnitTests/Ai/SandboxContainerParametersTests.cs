@@ -174,6 +174,13 @@ public class SandboxContainerParametersTests
             run.Parameters.HostConfig!.Binds.ShouldContain($"{sessionDir}:/run/dotto");
             run.Parameters.Env.ShouldContain("SANDBOX_SOCKET=/run/dotto/sandbox.sock");
 
+            // The overview store: .dotto writable for the model's own files, sessions/ read-only
+            // so a stored overview cannot be edited or deleted from inside.
+            var dotto = Path.Combine(run.StorageBase, "1", ".dotto");
+            run.Parameters.HostConfig.Binds.ShouldContain($"{dotto}:/storage/.dotto");
+            run.Parameters.HostConfig.Binds.ShouldContain(
+                $"{Path.Combine(dotto, "sessions")}:/storage/.dotto/sessions:ro");
+
             // Docker writes 127.0.0.11 for user-defined networks; gVisor needs a static file.
             var resolvConf = Path.Combine(run.IpcBase, "resolv.conf");
             var gaiConf = Path.Combine(run.IpcBase, "gai.conf");

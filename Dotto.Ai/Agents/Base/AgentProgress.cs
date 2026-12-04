@@ -120,15 +120,19 @@ public sealed class AgentProgress(int maxTurns)
     /// A call that is <paramref name="exemptFromTurnLimit"/> always executes: delivery tools must
     /// not lose a file the model already produced.
     /// </summary>
-    public ToolCall? StartCall(string toolName, string argumentPreview, bool exemptFromTurnLimit = false)
+    public ToolCall? StartCall(
+        string toolName,
+        string argumentPreview,
+        string? arguments = null,
+        bool exemptFromTurnLimit = false)
     {
         ToolCall call;
         lock (_gate)
         {
             var turn = _turn == 0 ? 1 : _turn;
             call = turn > MaxTurns && !exemptFromTurnLimit
-                ? ToolCall.Refused(toolName, argumentPreview, TurnLimitNotice)
-                : ToolCall.Pending(toolName, argumentPreview, turn);
+                ? ToolCall.Refused(toolName, argumentPreview, arguments, TurnLimitNotice)
+                : ToolCall.Pending(toolName, argumentPreview, arguments, turn);
 
             _calls.Add(call);
         }
@@ -281,13 +285,19 @@ public sealed class AgentProgress(int maxTurns)
         return builder.ToString();
     }
 
-    public static string FormatFooter(int turns, TimeSpan duration, int fileCount) =>
-        string.Create(
+    public static string FormatFooter(
+        int turns, TimeSpan duration, int fileCount, string? sessionId = null)
+    {
+        var footer = string.Create(
             CultureInfo.InvariantCulture,
             $"-# {turns} turns · {Math.Round(duration.TotalSeconds)}s · {fileCount} file(s)");
 
-    public string BuildFooter(TimeSpan duration, int fileCount) =>
-        FormatFooter(Turns, duration, fileCount);
+        // The id has to be in the answer for the model to ever be able to fork the session.
+        return sessionId is null ? footer : $"{footer} · {sessionId}";
+    }
+
+    public string BuildFooter(TimeSpan duration, int fileCount, string? sessionId = null) =>
+        FormatFooter(Turns, duration, fileCount, sessionId);
 
     private static string? SelectWarning(int turn, int maxTurns)
     {
@@ -308,7 +318,14 @@ public sealed class ToolCall
 {
     public required string ToolName { get; init; }
 
+    /// <summary>The first meaningful argument, one line, for the activity line and transcript.</summary>
     public required string ArgumentPreview { get; init; }
+
+    /// <summary>
+    /// Every argument as JSON, uncut. Only the session overview needs it; the Discord surface uses
+    /// the preview. Empty when the caller recorded none.
+    /// </summary>
+    public string Arguments { get; init; } = string.Empty;
 
     /// <summary>The turn this call ran in; 0 for a refused call.</summary>
     public int Turn { get; init; }
@@ -324,17 +341,21 @@ public sealed class ToolCall
     /// <summary>Whether the result reports a failure. Text results never do on their own.</summary>
     public bool Failed => Result?.Failed ?? false;
 
-    internal static ToolCall Pending(string toolName, string argumentPreview, int turn) => new()
+    internal static ToolCall Pending(
+        string toolName, string argumentPreview, string? arguments, int turn) => new()
     {
         ToolName = toolName,
         ArgumentPreview = argumentPreview,
+        Arguments = arguments ?? string.Empty,
         Turn = turn
     };
 
-    internal static ToolCall Refused(string toolName, string argumentPreview, string notice) => new()
+    internal static ToolCall Refused(
+        string toolName, string argumentPreview, string? arguments, string notice) => new()
     {
         ToolName = toolName,
         ArgumentPreview = argumentPreview,
+        Arguments = arguments ?? string.Empty,
         Executed = false,
         Completed = true,
         Result = new TextToolResult(notice)

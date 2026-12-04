@@ -39,6 +39,7 @@ public static class AgentRunMessage
         int? transcriptTurns,
         TimeSpan duration,
         int fileCount,
+        string? sessionId = null,
         string? promptLine = null,
         IReadOnlyList<string>? links = null)
     {
@@ -47,7 +48,7 @@ public static class AgentRunMessage
         var linkBlock = links is { Count: > 0 }
             ? string.Join('\n', links.Select(link => "-# " + link))
             : string.Empty;
-        var footer = AgentProgress.FormatFooter(progress?.Turns ?? 0, duration, fileCount);
+        var footer = AgentProgress.FormatFooter(progress?.Turns ?? 0, duration, fileCount, sessionId);
 
         var showTranscript = progress != null &&
                              progress.ShouldShowTranscript(transcriptTurns, verbose);

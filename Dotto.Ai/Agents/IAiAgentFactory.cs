@@ -1,10 +1,11 @@
 using System.ClientModel;
 using System.Reflection;
 using Dotto.Ai.Agents.Base;
-using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Agents.Hooks;
+using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Settings;
 using Dotto.Ai.Tools;
-using Microsoft.Agents.AI;
+using Dotto.Application.Abstractions.Ai;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -21,7 +22,11 @@ public interface IAiAgentFactory
 {
     IChatClient CreateChatClient(AiSettings settings);
 
-    AIAgent CreateAgent(AiSettings settings);
+    /// <summary>
+    /// The tools this run may call. Built per run: the fork tool needs the run's feature, and the
+    /// sandbox decision is per configuration, not per process.
+    /// </summary>
+    IReadOnlyList<AgentTool> BuildTools(AgentRun run, ulong authorId);
 }
 
 internal sealed class AiAgentFactory : IAiAgentFactory
@@ -95,60 +100,20 @@ internal sealed class AiAgentFactory : IAiAgentFactory
             settings.ChatAssistant.BaseUrl ?? settings.BaseUrl,
             settings.ChatAssistant.Model ?? settings.AssistantModel);
 
-    public AIAgent CreateAgent(AiSettings settings)
+    public IReadOnlyList<AgentTool> BuildTools(AgentRun run, ulong authorId)
     {
-        var sandboxEnabled = _sandboxOptions.Value.Enabled;
-        var maxTurns = settings.ChatAssistant.MaxTurns;
-        var tools = BuildTools(_serviceProvider, UserAssistantTools.Value, sandboxEnabled, maxTurns);
-        var accessor = _serviceProvider.GetService<ContextAccessor>();
+        var tools = BuildTools(_serviceProvider, UserAssistantTools.Value, _sandboxOptions.Value.Enabled);
 
-        return BuildAgent(
-            CreateChatClient(settings),
-            tools,
-            () => accessor?.Current?.Progress,
-            maxTurns);
+        // Framework-agnostic, database-backed: available even when the sandbox is off.
+        if (run.Features.Get<SessionForkFeature>() is { } fork && _serviceProvider.GetService<ISessionHistoryStore>() is { } store)
+            tools.Add(new AgentTool(ForkSessionTool.Create(fork, store, authorId)));
+
+        return tools;
     }
 
     /// <summary>
-    /// How many requests beyond the turn limit the framework's loop may still make. The model
-    /// needs one to see the refusal and one or two to answer; the rest is slack for a model that
-    /// argues with the notice. Must stay positive: on its final iteration the framework stops
-    /// advertising tools and hands the unanswered call back, which would end up in the answer.
-    /// </summary>
-    private const int IterationHeadroom = 5;
-
-    /// <summary>
-    /// Builds the agent with our own function-invoking client, so the iteration cap belongs to us
-    /// and never bites before the turn limit. The tool list is fixed here and never touched again;
-    /// the loop is stopped by refusing calls, not by taking tools away.
-    /// </summary>
-    internal static AIAgent BuildAgent(
-        IChatClient chatClient,
-        IList<AITool> tools,
-        Func<AgentProgress?> progressAccessor,
-        int maxTurns)
-    {
-        var invocationClient = new FunctionInvokingChatClient(
-            new TurnTrackerChatClient(chatClient, progressAccessor))
-        {
-            MaximumIterationsPerRequest = maxTurns + IterationHeadroom
-        };
-
-        return new ChatClientAgent(
-            invocationClient,
-            new ChatClientAgentOptions
-            {
-                // Without this the agent inserts its own function-invoking client (with the
-                // default 40-iteration cap) on top of ours.
-                UseProvidedChatClientAsIs = true,
-                ChatOptions = new ChatOptions { Tools = tools }
-            });
-    }
-
-    /// <summary>
-    /// Keeps a tool's return value intact so <see cref="TurnLimitedAIFunction"/> can record a
-    /// typed result (exit status, streams); the wrapper, not the factory, decides what text the
-    /// model reads.
+    /// Keeps a tool's return value intact so the loop can record its typed result (exit status,
+    /// streams); the loop, not the factory, decides what text the model reads.
     /// </summary>
     private static readonly Func<object?, Type?, CancellationToken, ValueTask<object?>> MarshalIdentity =
         (value, _, _) => ValueTask.FromResult(value);
@@ -156,16 +121,11 @@ internal sealed class AiAgentFactory : IAiAgentFactory
     /// <summary>
     /// Builds the agent's tool list; sandbox-backed tools are dropped when disabled.
     /// </summary>
-    internal static List<AITool> BuildTools(
+    internal static List<AgentTool> BuildTools(
         IServiceProvider sp,
         IEnumerable<(Type SourceType, (MethodInfo Method, ToolAttribute Attribute)[] Tools)> toolGroups,
-        bool sandboxEnabled,
-        int maxTurns)
+        bool sandboxEnabled)
     {
-        var accessor = sp.GetService<ContextAccessor>();
-        var fallbackProgress = new AgentProgress(maxTurns);
-        AgentProgress? ResolveProgress() => accessor?.Current?.Progress ?? fallbackProgress;
-
         if (!sandboxEnabled && Interlocked.Exchange(ref _sandboxDisabledLogged, 1) == 0)
         {
             sp.GetService<ILoggerFactory>()
@@ -192,10 +152,7 @@ internal sealed class AiAgentFactory : IAiAgentFactory
                         ExcludeResultSchema = true
                     });
 
-                // One fallback per built agent: if the caller supplied no progress record
-                // the turn budget still applies, it is just not visible to anyone.
-                return (AITool)new TurnLimitedAIFunction(
-                    function, ResolveProgress, item.Tool.Attribute.ExemptFromTurnLimit);
+                return new AgentTool(function, item.Tool.Attribute.ExemptFromTurnLimit);
             })
             .ToList();
     }

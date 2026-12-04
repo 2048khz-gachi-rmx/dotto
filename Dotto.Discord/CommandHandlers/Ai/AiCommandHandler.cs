@@ -2,6 +2,7 @@ using System.Xml.Linq;
 using Dotto.Ai.Agents;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
 using Dotto.Application.Abstractions.Upload;
@@ -11,6 +12,7 @@ using Dotto.Common.DateTimeProvider;
 using Dotto.Domain.Entities;
 using Dotto.Infrastructure.Database;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using NetCord.Gateway;
 using NetCord.Rest;
 
@@ -23,8 +25,15 @@ public class AiCommandHandler(
     IInteractionConfiguration interactionConfiguration,
     DottoDbContext dbContext,
     IDateTimeProvider dateTimeProvider,
+    ISessionOverviewWriter overviewWriter,
+    ILogger<AiCommandHandler> logger,
     IUploadService? uploadService = null)
 {
+    /// <summary>
+    /// A broken storage mount or a slow disk must not hold the answer hostage; the writer's own
+    /// failures are swallowed, this only bounds the wait.
+    /// </summary>
+    private static readonly TimeSpan OverviewWriteTimeout = TimeSpan.FromSeconds(5);
     public async Task<ChatAssistantResponse> Invoke(string userRequest,
         ulong callerId,
         string callerName,
@@ -79,9 +88,30 @@ public class AiCommandHandler(
         finally
         {
             await sandbox.DisposeAsync();
+            await WriteOverviewAsync(context);
         }
 
         return response;
+    }
+
+    /// <summary>
+    /// Persists the run's overview after the sandbox is gone, on success and failure alike. Never
+    /// throws: the answer has already been produced and this file is a convenience.
+    /// </summary>
+    private async Task WriteOverviewAsync(ChatAssistantContext context)
+    {
+        if (context.Overview is not { } overview)
+            return;
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(OverviewWriteTimeout);
+            await overviewWriter.WriteAsync(overview, timeout.Token);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not write the overview for session {SessionId}", overview.SessionId);
+        }
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using Dotto.Common.Configuration;
 
-﻿using Dotto.Application.Abstractions.Factories;
+﻿using Dotto.Application.Abstractions.Ai;
+using Dotto.Application.Abstractions.Factories;
 using Dotto.Application.Abstractions.MediaProcessing;
 using Dotto.Application.Abstractions.VideoProcessing;
 using Dotto.Application.Configuration;
@@ -42,6 +43,7 @@ public static class DependencyInjection
         services.AddSingleton<ConfigurationSchemaRegistry>();
         services.AddSingleton<IConfigurationValueValidator, ConfigurationValueValidator>();
         services.AddScoped<IConfigurationOverrideStore, ConfigurationOverrideStore>();
+        services.AddScoped<ISessionHistoryStore, SessionHistoryStore>();
         services.AddScoped<IInteractionConfiguration, InteractionConfiguration>();
     }
 

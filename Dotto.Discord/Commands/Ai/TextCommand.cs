@@ -107,6 +107,7 @@ public class TextCommand(
             settings.ChatAssistant.TranscriptTurns,
             response.Duration,
             response.Attachments.Count,
+            response.SessionId,
             links: s3Atts);
 
         var attachments = response.Attachments

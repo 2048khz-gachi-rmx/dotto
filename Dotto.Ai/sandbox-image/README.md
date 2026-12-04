@@ -74,6 +74,6 @@ File endpoints stream in 1 MiB chunks (`FILE_CHUNK_SIZE`); exec pumps keep 64 Ki
 
 ## Contents
 
-`python:3.13-slim`, static ffmpeg/ffprobe, and a Debian userland (`bash`, coreutils, grep/sed/awk, find, tar, curl, jq, wget, git, file, less, tree, bc, ps, lsof, time, xxd, zip/unzip/xz/zstd, dig, ping, nc, ip/ss, whois, openssl, python3 + pip). Charting: pinned matplotlib (Agg), numpy, Pillow, DejaVu fonts; `MPLCONFIGDIR=/tmp/matplotlib`.
+`python:3.13-slim`, static ffmpeg/ffprobe, and a Debian userland (`bash`, coreutils, grep/sed/awk, find, tar, curl, jq, wget, git, file, less, tree, bc, ps, lsof, time, xxd, zip/unzip/xz/zstd, dig, ping, nc, ip/ss, whois, openssl, python3 + pip). `ripgrep` is included because the session overviews under `/storage/.dotto/sessions/` are meant to be searched. Charting: pinned matplotlib (Agg), numpy, Pillow, DejaVu fonts; `MPLCONFIGDIR=/tmp/matplotlib`.
 
 No compilers, ImageMagick, media suites beyond ffmpeg, or sudo. Runs as an unprivileged user with a read-only root filesystem.

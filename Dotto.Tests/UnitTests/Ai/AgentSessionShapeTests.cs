@@ -1,7 +1,8 @@
 using System.Runtime.CompilerServices;
+using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Agents.Base;
+using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Tools;
-using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Shouldly;
 
@@ -18,26 +19,12 @@ public class AgentSessionShapeTests
     [Test]
     public async Task EveryRequest_CarriesTheSameToolList_EvenPastTheTurnLimit()
     {
-        var (client, progress, response) = await RunScripted(toolCallingTurns: 3, maxTurns: 1);
+        var (client, progress, run) = await RunScripted(toolCallingTurns: 3, maxTurns: 1);
 
-        client.Requests.Count.ShouldBe(4); // three tool-calling turns plus the answer
         client.ToolListSizes.ShouldAllBe(size => size == 1);
         client.ToolModes.ShouldNotContain(ChatToolMode.None);
-
         progress.RefusedCalls.ShouldBe(2);
-        response.Text.ShouldBe("done");
-    }
-
-    [Test]
-    public async Task ManyTurns_NeverHitTheFrameworkIterationCap()
-    {
-        // The framework stops advertising tools on its final iteration; with its default cap (40)
-        // that alone would strip the tool list mid-run and hand the unanswered call back.
-        var (client, progress, response) = await RunScripted(toolCallingTurns: 50, maxTurns: 100);
-
-        client.ToolListSizes.ShouldAllBe(size => size == 1);
-        progress.RefusedCalls.ShouldBe(0);
-        response.Text.ShouldBe("done");
+        run.StopReason.ShouldBe(AgentStopReason.TurnLimit);
     }
 
     [Test]
@@ -50,7 +37,17 @@ public class AgentSessionShapeTests
         client.SystemPromptPositions.ShouldAllBe(position => position == 0);
     }
 
-    private static async Task<(ScriptedChatClient Client, AgentProgress Progress, AgentResponse Response)>
+    [Test]
+    public async Task AnAnswerEndsTheRunWithoutFurtherRequests()
+    {
+        var (client, progress, run) = await RunScripted(toolCallingTurns: 0, maxTurns: 20);
+
+        client.Requests.Count.ShouldBe(1);
+        progress.CallCount.ShouldBe(0);
+        run.StopReason.ShouldBe(AgentStopReason.Answered);
+    }
+
+    private static async Task<(ScriptedChatClient Client, AgentProgress Progress, AgentRun Run)>
         RunScripted(int toolCallingTurns, int maxTurns)
     {
         var progress = new AgentProgress(maxTurns);
@@ -65,19 +62,21 @@ public class AgentSessionShapeTests
             });
 
         var client = new ScriptedChatClient(toolCallingTurns);
-        var agent = Dotto.Ai.Agents.AiAgentFactory.BuildAgent(
-            client,
-            [new TurnLimitedAIFunction(tool, () => progress)],
-            () => progress,
-            maxTurns);
-
-        var response = await agent.RunAsync(new List<ChatMessage>
+        var run = new AgentRun
         {
-            new(ChatRole.System, "system prompt"),
-            new(ChatRole.User, "go")
-        });
+            Messages =
+            [
+                new ChatMessage(ChatRole.System, "system prompt"),
+                new ChatMessage(ChatRole.User, "go")
+            ],
+            Tools = [new AgentTool(tool)],
+            Options = new ChatOptions()
+        };
 
-        return (client, progress, response);
+        await new AgentLoopRunner(client, run, [new BudgetHooks(() => progress)])
+            .RunAsync(CancellationToken.None);
+
+        return (client, progress, run);
     }
 
     /// <summary>

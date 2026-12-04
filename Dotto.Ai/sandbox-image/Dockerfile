@@ -7,7 +7,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         file less tree bc procps lsof time bsdmainutils xxd \
         zip unzip xz-utils bzip2 zstd \
         bind9-dnsutils iputils-ping netcat-openbsd iproute2 whois wget \
-        ncal git fonts-dejavu-core \
+        ncal git fonts-dejavu-core ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Charting an assistant can actually use: matplotlib needs numpy and pill, and ships DejaVu
