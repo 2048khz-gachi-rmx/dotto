@@ -1,81 +1,152 @@
-﻿## Dotto
+## Dotto
 botto on dotnet.
 what, you don't know what botto is?
 
 ## Features
-- Download videos from other services (Youtube, Instagram, etc...) via [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) or [Cobalt](https://github.com/imputnet/cobalt), be it via text commands, slash commands or automatically (details below)
+
+Core:
+- Download videos from other services (Youtube, Instagram, etc...) via [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) (or [Cobalt](https://github.com/imputnet/cobalt)), be it via text commands, slash commands or automatically (details below)
   - Prioritizes embeddable formats (H265 -> VP9 -> ...)
   - Prioritizes filesizes within the upload limits
-  - If S3 details are provided, reuploads videos there to bypass the filesize limit
 - Recompress video attachments via ffmpeg to AV1/VP9 + opus, then reupload them
 - Set custom flags per-channel
   - **Reupload**: should the bot scan messages for certain URLs, download videos from them and re-upload them in chat?
   - **Recompression**: should the bot scan messages for attachments, then recompress and repost them via ffmpeg?
-- AI: an optional tiny harness with a sandboxed(-ish) container. Not 100% secure; only intended for friends.
 - The bot owner can override configuration from env vars/`appsettings.json` at runtime via `/config` (or `.config`)
 
-## Getting started
+Optional:
+- S3 overflow storage: reupload videos to S3 to bypass Discord's filesize limit
+- Cobalt downloader: mostly used for Instagram URLs
+- AI assistant (`/ai` or `.ai`): plain chat against any OpenAI-compatible endpoint
+- AI sandbox: lets the assistant run downloads, ffmpeg and uploads in short-lived Linux containers with gVisor as an optional hardening step. I'm not claiming 100% security; public access at your own risk.
 
-Requirements: a Linux host with Docker Engine and Compose v2 (the sandbox is Linux-only).
+## Deployment
 
-1. Download the deployment compose and the env template (no checkout needed):
+Requirements: Docker Engine and Compose v2.20 or newer.
+
+1. Download the deployment compose and the env template:
 ```sh
 curl -O https://raw.githubusercontent.com/2048khz-gachi-rmx/dotto/master/docker-compose.yml
 curl -O https://raw.githubusercontent.com/2048khz-gachi-rmx/dotto/master/.env.example
+cp .env.example .env
 ```
 
-2. Copy the `.env.example` file to a `.env` file:
-`cp .env.example .env`
+2. Edit the `.env` file: put your Discord token and change the PostgreSQL password.
+   Everything else in the file is optional.
 
-3. Edit the `.env` file: put your Discord token, change the PostgreSQL password, optionally add S3 details to Minio settings.
+3. `docker compose up -d`
 
-4. Choose the sandbox runtime. It defaults to gVisor and fails closed if `runsc` is missing.
+This starts the bot and Postgres, and nothing else. The optional features below
+are enabled through `.env`; only the AI sandbox also needs extra compose
+services.
 
-   **gVisor (recommended):** install it once on the Docker host, then restart Docker:
+### Optional: S3 overflow storage
 
-   ```bash
-   ARCH=$(uname -m)    # x86_64 or aarch64
-   VERSION=20261109.0
-   BASE=https://storage.googleapis.com/gvisor/releases/release/${VERSION}/${ARCH}
+Set the `Minio__*` values in `.env` (they are commented out in the example):
 
-   curl -fsSLO ${BASE}/gvisor.tar.bz2
-   curl -fsSLO ${BASE}/gvisor.tar.bz2.sha512
-   sha512sum -c gvisor.tar.bz2.sha512
-   sudo tar -xjf gvisor.tar.bz2 -C /usr/local/bin
-   sudo runsc install -- --host-uds=create
-   sudo systemctl restart docker
-   ```
+```env
+Minio__BaseUrl='https://your_url'
+Minio__AccessKey=''
+Minio__SecretKey=''
+Minio__BucketName=''
+Minio__Region=''
+```
 
-   Verify with `docker info --format '{{json .Runtimes}}' | grep -o runsc`.
+This allows uploading media that doesn't fit into Discord's per-file limit
+into your S3 storage. Without these, uploads that don't fit will be rejected.
 
-   **runc (easier, weaker isolation):** add `Ai__Sandbox__UseGVisorRuntime=false` to `.env`. No `runsc` install or Docker restart; sandboxes still use the Unix socket and network policy, but run on the daemon's default runtime.
+### Optional: Cobalt
 
-5. `docker compose up -d`
+Cobalt is used first for Instagram URLs, then yt-dlp is tried:
 
-`docker-compose.yml` is the deployment compose: the bot and Postgres, plus the AI
-sandbox plumbing (sandbox image pre-pull, Docker API proxy, sandbox network and
-egress firewall).
+```env
+Downloader__Cobalt__BaseUrl='https://your_cobalt_instance'
+Downloader__Cobalt__ApiKey='your_cobalt_api_key'
+```
 
-## AI sandbox
+This is mostly to avoid yt-dlp sucking ass at getting reels.
+If it works for you: great, don't bother with this.
 
-`/ai` runs LLM-generated commands (downloads, ffmpeg, uploads) in short-lived
-Docker containers, which the deployment compose above is already wired for,
-including the host path used for per-user storage (`/var/lib/dotto-sandbox`).
-How the sandbox works and is hardened is documented in
-`openspec/changes/ai-sandbox/`.
+### Optional: AI assistant
 
-Upgrading an existing deployment: `enable_icc` and the bridge name are network
-creation-time options. Recreate the sandbox network once:
+`/ai` and `.ai` use any OpenAI-compatible API. Set:
+
+```env
+Ai__BaseUrl='https://openrouter.ai/api/v1'
+Ai__ApiKey='YOUR_API_KEY'
+Ai__AssistantModel='your-model'
+```
+
+By itself, it needs no sandbox, Docker socket or gVisor. The assistant can chat and use
+database-backed tools only. To stop it from advertising sandbox-backed tools
+(downloads, shell, ffmpeg), add:
+
+```env
+Ai__Sandbox__Enabled='false'
+```
+
+If you leave the sandbox enabled without starting it, the assistant still
+answers; tool calls fail with a clear "sandbox failed to start" message.
+
+### Optional: AI sandbox
+
+The sandbox gives the assistant shell, download and ffmpeg tools that run in
+short-lived containers. It is an optional feature that adds compose services:
+a filtered Docker socket proxy, a one-shot sandbox image pre-pull, and an egress firewall.
+
+```sh
+docker compose --profile sandbox up -d
+```
+
+Keep `Ai__Sandbox__Enabled` at its default (`true`).
+`docker compose down` does not stop profile services, so use the same `--profile sandbox` flag
+when stopping or upgrading the stack. If you deployed with the previous
+all-in-one compose, add `--profile sandbox` to both commands from now on.
+
+Choose the sandbox runtime:
+
+**runc (simplest):** uses the Docker daemon's default runtime, with weaker isolation than gVisor.
+Add this to `.env`:
+
+```env
+Ai__Sandbox__UseGVisorRuntime='false'
+```
+
+**gVisor (stronger isolation, optional):** install it once on the Docker host
+and restart Docker. Leave `Ai__Sandbox__UseGVisorRuntime` at its default (`true`).
 
 ```bash
-docker compose down
-docker network rm sandbox
-docker compose up -d
+ARCH=$(uname -m)    # x86_64 or aarch64
+VERSION=20261109.0
+BASE=https://storage.googleapis.com/gvisor/releases/release/${VERSION}/${ARCH}
+
+curl -fsSLO ${BASE}/gvisor.tar.bz2
+curl -fsSLO ${BASE}/gvisor.tar.bz2.sha512
+sha512sum -c gvisor.tar.bz2.sha512
+sudo tar -xjf gvisor.tar.bz2 -C /usr/local/bin
+sudo runsc install -- --host-uds=create
+sudo systemctl restart docker
+```
+
+Verify with `docker info --format '{{json .Runtimes}}' | grep -o runsc`.
+If gVisor is selected but `runsc` is missing, the bot will start,
+but sandbox tool calls fail with an error until you install it or switch to runc.
+
+#### Recreating the sandbox network
+
+`enable_icc`, the bridge name and the subnet are network creation-time options.
+After changing any of them, recreate the network once:
+
+```sh
+# down removes the network; the next up recreates it with the new options
+docker compose --profile sandbox down
+docker compose --profile sandbox up -d
 ```
 
 ## Developing
 Want to set up the project locally?
-You'll find a Docker Compose file with auxilary services (PostgreSQL) ready to go in the `.docker/` folder.  
+You'll find a Docker Compose file with auxiliary services (PostgreSQL and a
+locally built sandbox image) ready to go in the `.docker/` folder.
 You'll probably also want to set up user secrets:
 ```sh
 cd Dotto.Bot # need to be in the project to set user secrets
@@ -93,7 +164,7 @@ dotnet user-secrets set "Minio:SecretKey" "YOUR_SECRET_KEY"
 dotnet user-secrets set "Downloader:Cobalt:BaseUrl" "YOUR_COBALT_URL"
 dotnet user-secrets set "Downloader:Cobalt:ApiKey" "YOUR_COBALT_KEY"
 
-# AI settings — model, API key, base URL
+# Optional: AI settings — model, API key, base URL
 dotnet user-secrets set "Ai:BaseUrl" "https://openrouter.ai/api/v1"
 dotnet user-secrets set "Ai:ApiKey" "YOUR_API_KEY"
 dotnet user-secrets set "Ai:AssistantModel" "deepseek/deepseek-v4-flash-0731" # You're absolutely right—
@@ -104,7 +175,7 @@ dotnet user-secrets set "Ai:AssistantModel" "deepseek/deepseek-v4-flash-0731" # 
 # dotnet user-secrets set "Ai:ChatAssistant:Model" "mechaepstein"
 # dotnet user-secrets set "Ai:ChatAssistant:HistoryContextSize" "50"
 
-# AI sandbox settings (optional — sandbox containers for LLM tool execution)
+# Optional: AI sandbox settings (sandbox containers for LLM tool execution)
 # Host directory for per-user persistent storage (/storage in the sandbox). The
 # Docker daemon resolves it on the host, so mount the same absolute path into the
 # bot container. Defaults: /var/lib/dotto-sandbox (Linux),
