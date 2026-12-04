@@ -286,6 +286,23 @@ public class ConfigCommandHandlerTests
         await _store.DidNotReceiveWithAnyArgs().ListAsync(default!, default);
     }
 
+    [Test]
+    public async Task Set_WithAUserTargetAndTheDefaultScope_StoresForThatUser()
+    {
+        _store.ClearReceivedCalls();
+        _validator.ClearReceivedCalls();
+
+        await Build().SetAsync<InteractionMessageProperties>(
+            1, 2, 3, ConfigurationScope.Global, targetUserId: 9, "Test:Value", "hello");
+
+        _validator.Received(1).Validate(
+            "Test:Value", "hello", ConfigurationScope.User, Arg.Any<IConfiguration>());
+        await _store.Received(1).SetAsync(
+            Arg.Is<ConfigurationTarget>(target =>
+                target.Scope == ConfigurationScope.User && target.TargetId == 9),
+            "Test:Value", "hello", Arg.Any<CancellationToken>());
+    }
+
     private static ConfigurationOverride Row(string key, string value) => new()
     {
         InstanceName = "dotto",
