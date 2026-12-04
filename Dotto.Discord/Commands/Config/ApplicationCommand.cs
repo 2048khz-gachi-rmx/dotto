@@ -28,7 +28,7 @@ public class ApplicationCommand(ConfigCommandHandler handler)
     {
         var result = await handler.SetAsync<InteractionMessageProperties>(
             Context.User.Id,
-            Context.Guild?.Id,
+            Context.Interaction.GuildId,
             Context.Channel.Id,
             ToScope(scope),
             user?.Id,
@@ -53,7 +53,7 @@ public class ApplicationCommand(ConfigCommandHandler handler)
     {
         var result = await handler.UnsetAsync<InteractionMessageProperties>(
             Context.User.Id,
-            Context.Guild?.Id,
+            Context.Interaction.GuildId,
             Context.Channel.Id,
             ToScope(scope),
             user?.Id,
@@ -77,7 +77,7 @@ public class ApplicationCommand(ConfigCommandHandler handler)
     {
         var result = await handler.GetAsync<InteractionMessageProperties>(
             Context.User.Id,
-            Context.Guild?.Id,
+            Context.Interaction.GuildId,
             Context.Channel.Id,
             ToScope(scope),
             user?.Id,
@@ -95,7 +95,7 @@ public class ApplicationCommand(ConfigCommandHandler handler)
     {
         var result = await handler.ListAsync<InteractionMessageProperties>(
             Context.User.Id,
-            Context.Guild?.Id,
+            Context.Interaction.GuildId,
             Context.Channel.Id,
             ToScope(scope),
             user?.Id);

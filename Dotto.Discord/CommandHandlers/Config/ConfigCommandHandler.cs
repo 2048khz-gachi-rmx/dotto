@@ -139,6 +139,20 @@ public class ConfigCommandHandler(
         target = ConfigurationTarget.Global;
         error = string.Empty;
 
+        // Discord cannot distinguish an omitted option from one set to its default, so a user
+        // target with the default scope is the user asking for that user: `/config list user:@x`
+        // is the obvious spelling, and silently listing global overrides is a lie.
+        if (scope == ConfigurationScope.Global && targetUserId is > 0)
+            scope = ConfigurationScope.User;
+
+        // The reverse is a contradiction rather than a default: say so instead of ignoring one of
+        // the two arguments.
+        if (scope != ConfigurationScope.User && targetUserId is > 0)
+        {
+            error = "The user option only applies to user scope.";
+            return false;
+        }
+
         switch (scope)
         {
             case ConfigurationScope.Global:

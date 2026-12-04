@@ -256,6 +256,36 @@ public class ConfigCommandHandlerTests
         result.Content.ShouldNotContain("minio-secret");
     }
 
+    [Test]
+    public async Task List_WithAUserTargetAndTheDefaultScope_ListsThatUsersOverrides()
+    {
+        _store.ClearReceivedCalls();
+
+        _store.ListAsync(Arg.Any<ConfigurationTarget>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<ConfigurationOverride>>([]));
+
+        var result = await Build().ListAsync<InteractionMessageProperties>(
+            1, null, 3, ConfigurationScope.Global, targetUserId: 9);
+
+        result.Content.ShouldContain("user 9");
+        await _store.Received(1).ListAsync(
+            Arg.Is<ConfigurationTarget>(target =>
+                target.Scope == ConfigurationScope.User && target.TargetId == 9),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task List_WithAUserTargetAndGuildScope_ReportsTheContradiction()
+    {
+        _store.ClearReceivedCalls();
+
+        var result = await Build().ListAsync<InteractionMessageProperties>(
+            1, 2, 3, ConfigurationScope.Guild, targetUserId: 9);
+
+        result.Content.ShouldContain("only applies to user scope");
+        await _store.DidNotReceiveWithAnyArgs().ListAsync(default!, default);
+    }
+
     private static ConfigurationOverride Row(string key, string value) => new()
     {
         InstanceName = "dotto",

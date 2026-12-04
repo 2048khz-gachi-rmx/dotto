@@ -29,7 +29,7 @@ public class ApplicationCommand(
         // The boundary owns the scope: everything downstream (assistant, prompt provider)
         // resolves the same cached snapshot from it.
         interactionConfiguration.SetScope(
-            new InteractionScope(Context.Guild?.Id, Context.Channel.Id, Context.User.Id));
+            new InteractionScope(Context.Interaction.GuildId, Context.Channel.Id, Context.User.Id));
 
         var settings = await interactionConfiguration.GetCurrentAsync<AiSettings>();
 
@@ -69,7 +69,7 @@ public class ApplicationCommand(
                 Context.User.Id,
                 Context.User.Username,
                 Context.Channel.Id,
-                Context.Guild?.Id ?? 0,
+                Context.Interaction.GuildId ?? 0,
                 uploadLimit,
                 messageHistory,
                 notes,

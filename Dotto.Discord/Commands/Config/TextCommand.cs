@@ -24,7 +24,7 @@ public class TextCommand(
             "set" when key != null && value != null => Send(
                 handler.SetAsync<ReplyMessageProperties>(
                     Context.User.Id,
-                    Context.Guild?.Id,
+                    Context.Message.GuildId,
                     Context.Message.ChannelId,
                     (ConfigurationScope)(int)scope,
                     ParseUserId(user),
@@ -33,7 +33,7 @@ public class TextCommand(
             "unset" when key != null => Send(
                 handler.UnsetAsync<ReplyMessageProperties>(
                     Context.User.Id,
-                    Context.Guild?.Id,
+                    Context.Message.GuildId,
                     Context.Message.ChannelId,
                     (ConfigurationScope)(int)scope,
                     ParseUserId(user),
@@ -41,7 +41,7 @@ public class TextCommand(
             "get" when key != null => Send(
                 handler.GetAsync<ReplyMessageProperties>(
                     Context.User.Id,
-                    Context.Guild?.Id,
+                    Context.Message.GuildId,
                     Context.Message.ChannelId,
                     (ConfigurationScope)(int)scope,
                     ParseUserId(user),
@@ -49,7 +49,7 @@ public class TextCommand(
             "list" => Send(
                 handler.ListAsync<ReplyMessageProperties>(
                     Context.User.Id,
-                    Context.Guild?.Id,
+                    Context.Message.GuildId,
                     Context.Message.ChannelId,
                     (ConfigurationScope)(int)scope,
                     ParseUserId(user))),
