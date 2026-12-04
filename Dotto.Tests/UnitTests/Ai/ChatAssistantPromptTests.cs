@@ -100,6 +100,7 @@ public class ChatAssistantPromptTests
         prompt.ShouldContain("re-hosted");
         prompt.ShouldContain("H.264, HEVC, VP9 and AV1");
         prompt.ShouldContain("Do not re-encode");
+        prompt.ShouldContain("must end in");
     }
 
     [Test]

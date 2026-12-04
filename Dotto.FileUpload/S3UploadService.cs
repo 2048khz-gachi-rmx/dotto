@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Dotto.Application.Abstractions.Upload;
@@ -19,29 +19,36 @@ public class S3UploadService(IAmazonS3 s3Client, IOptions<S3Settings> s3Settings
         // repeat name could overwrite an unrelated object. The original name is
         // preserved as the download filename instead.
         var key = Guid.NewGuid().ToString("N");
+
+        // Sandbox files arrive as forward-only streams, so the SDK cannot measure, seek or sign the
+        // body: it falls back to chunk framing and leaves `Content-Encoding: aws-chunked` on the
+        // object, which tells a browser the bytes are in an encoding it does not know. A temp copy
+        // makes the request ordinary.
+        await using var buffered = await BufferIfNeededAsync(stream, token);
+        var body = buffered.Stream;
+
         var request = new PutObjectRequest()
         {
             BucketName = s3Settings.Value.BucketName,
             Key = key,
             ContentType = contentType,
             AutoCloseStream = false,
-            InputStream = stream
+            UseChunkEncoding = false,
+            InputStream = body
         };
 
-        // The sandbox hands over a forward-only stream whose Length throws, so the SDK cannot work
-        // out the body size and rejects the request before sending it. The caller already knows it.
-        request.Headers.ContentLength = fileSize;
+        // The body is measured now, so the SDK never has to guess.
+        request.Headers.ContentLength = body.Length;
 
         if (filename is not null)
-            request.Headers.ContentDisposition =
-                $"attachment; filename*=UTF-8''{Uri.EscapeDataString(filename)}";
+            request.Headers.ContentDisposition = ContentDispositionFor(contentType, filename);
 
         await s3Client.PutObjectAsync(request, token);
-        
+
         var publicLink = new Uri(
             new Uri(s3Client.Config.ServiceURL, UriKind.Absolute),
             $"{S3Settings.BucketName}/{WebUtility.UrlEncode(key)}");
-        
+
         return publicLink;
     }
 
@@ -86,5 +93,60 @@ public class S3UploadService(IAmazonS3 s3Client, IOptions<S3Settings> s3Settings
         };
 
         await s3Client.PutBucketPolicyAsync(policy);
+    }
+
+    /// <summary>
+    /// Browsers download anything served as a file rather than a document, and `attachment` makes
+    /// a video a file even when the type says video. Inline for what a browser can play, the
+    /// header that marks an attachment for everything else.
+    /// </summary>
+    private static string ContentDispositionFor(string? contentType, string filename)
+    {
+        var playable = contentType is not null
+                       && (contentType.StartsWith("video/", StringComparison.Ordinal)
+                           || contentType.StartsWith("audio/", StringComparison.Ordinal)
+                           || contentType.StartsWith("image/", StringComparison.Ordinal)
+                           || contentType.StartsWith("text/", StringComparison.Ordinal)
+                           || contentType == "application/pdf");
+
+        var disposition = playable ? "inline" : "attachment";
+        return $"{disposition}; filename*=UTF-8''{Uri.EscapeDataString(filename)}";
+    }
+
+    /// <summary>
+    /// A forward-only stream cannot be measured or signed, so it is copied to a temp file first.
+    /// </summary>
+    private static async Task<BufferedBody> BufferIfNeededAsync(Stream stream, CancellationToken token)
+    {
+        if (stream.CanSeek)
+            return new BufferedBody(stream, owned: null);
+
+        var temp = new FileStream(
+            Path.GetTempFileName(),
+            FileMode.Create,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            bufferSize: 81920,
+            FileOptions.DeleteOnClose | FileOptions.Asynchronous);
+
+        try
+        {
+            await stream.CopyToAsync(temp, token);
+            temp.Position = 0;
+        }
+        catch
+        {
+            await temp.DisposeAsync();
+            throw;
+        }
+
+        return new BufferedBody(temp, owned: temp);
+    }
+
+    private sealed class BufferedBody(Stream stream, FileStream? owned) : IAsyncDisposable
+    {
+        public Stream Stream { get; } = stream;
+
+        public ValueTask DisposeAsync() => owned?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 }
