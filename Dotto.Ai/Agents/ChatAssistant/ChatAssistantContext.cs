@@ -11,6 +11,13 @@ public class ChatAssistantContext : AgentContext
     public List<ChatMessage> Messages { get; set; } = [];
 
     /// <summary>
+    /// Largest attachment the caller can deliver, in bytes — the message limit or the storage
+    /// overflow limit, whichever is larger. Told to the model so it does not shrink media the
+    /// delivery path can carry as it is.
+    /// </summary>
+    public long DeliveryLimitBytes { get; init; }
+
+    /// <summary>
     /// Populated by the assistant once a session id exists, then persisted by the command handler
     /// after the sandbox is disposed. Null when the run failed before reaching the assistant.
     /// </summary>

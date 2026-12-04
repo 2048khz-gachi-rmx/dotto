@@ -28,6 +28,10 @@ public class S3UploadService(IAmazonS3 s3Client, IOptions<S3Settings> s3Settings
             InputStream = stream
         };
 
+        // The sandbox hands over a forward-only stream whose Length throws, so the SDK cannot work
+        // out the body size and rejects the request before sending it. The caller already knows it.
+        request.Headers.ContentLength = fileSize;
+
         if (filename is not null)
             request.Headers.ContentDisposition =
                 $"attachment; filename*=UTF-8''{Uri.EscapeDataString(filename)}";

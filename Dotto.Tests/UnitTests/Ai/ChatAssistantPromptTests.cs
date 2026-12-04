@@ -15,13 +15,17 @@ public class ChatAssistantPromptTests
 {
     private const string NotesHeader = "Additional context for this interaction:";
 
-    private static ChatAssistantContext CreateContext(params ContextNote[] notes) => new()
+    private static ChatAssistantContext CreateContext(params ContextNote[] notes) =>
+        CreateContext(100L << 20, notes);
+
+    private static ChatAssistantContext CreateContext(long deliveryLimitBytes, params ContextNote[] notes) => new()
     {
         CallerId = 1,
         CallerName = "caller",
         ChannelId = 2,
         GuildId = 0,
         Notes = [.. notes],
+        DeliveryLimitBytes = deliveryLimitBytes
     };
 
     private static async Task<string> RenderAsync(ChatAssistantContext context, bool sandboxEnabled = false)
@@ -85,6 +89,25 @@ public class ChatAssistantPromptTests
         prompt.ShouldContain("/storage/.dotto/sessions/");
         prompt.ShouldContain("yyyy-mm-dd-hh.mm.ss-xxxxxx.md");
         prompt.ShouldContain("pruned");
+    }
+
+    [Test]
+    public async Task Render_WithToolsEnabled_StatesWhatDeliveryAcceptsAndThatCodecsPlay()
+    {
+        var prompt = await RenderAsync(CreateContext(100L << 20), sandboxEnabled: true);
+
+        prompt.ShouldContain("up to 100 MB");
+        prompt.ShouldContain("re-hosted");
+        prompt.ShouldContain("H.264, HEVC, VP9 and AV1");
+        prompt.ShouldContain("Do not re-encode");
+    }
+
+    [Test]
+    public async Task Render_WithoutADeliveryLimit_OmitsTheSizeAdvice()
+    {
+        var prompt = await RenderAsync(CreateContext(0), sandboxEnabled: true);
+
+        prompt.ShouldNotContain("Do not re-encode");
     }
 
     [Test]

@@ -312,7 +312,10 @@ public class ChatAssistant(
             ["Notes"] = context.Notes,
 
             ["ToolsEnabled"] = sandboxEnabled,
-            ["SteeringEnabled"] = steeringEnabled
+            ["SteeringEnabled"] = steeringEnabled,
+
+            // Rounded down: promising 100 MB for a 100 MiB limit would be a small lie at the edge.
+            ["DeliveryLimitMb"] = context.DeliveryLimitBytes / (1024 * 1024)
         };
     }
 

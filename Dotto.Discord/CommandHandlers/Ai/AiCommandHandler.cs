@@ -74,6 +74,7 @@ public class AiCommandHandler(
             Messages = aiMessages,
             Notes = notes?.ToList() ?? [],
             Progress = progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns),
+            DeliveryLimitBytes = DeliveryLimit(discordUploadLimit)
         };
 
         ChatAssistantResponse response;
@@ -129,13 +130,20 @@ public class AiCommandHandler(
     internal virtual ulong? SelfUserId => gateway.Cache.User?.Id;
 
     /// <summary>
+    /// What materialization will actually accept: the message limit, or the storage overflow limit
+    /// when one is configured, whichever is larger.
+    /// </summary>
+    private long DeliveryLimit(long discordUploadLimit) =>
+        Math.Max(discordUploadLimit, uploadService?.MaxFileSizeBytes ?? 0);
+
+    /// <summary>
     /// Enforces MaxAttachments, then uploads to Discord or S3.
     /// </summary>
     internal async Task<AttachmentMaterializationResult> MaterializeAttachmentsAsync(
         ChatAssistantResponse response, int configuredMaxAttachments, long discordUploadLimit, CancellationToken ct)
     {
         var maxAttachments = Math.Max(0, configuredMaxAttachments);
-        var maxUploadSize = Math.Max(discordUploadLimit, uploadService?.MaxFileSizeBytes ?? 0);
+        var maxUploadSize = DeliveryLimit(discordUploadLimit);
         var omittedCount = 0;
         var oversizedCount = 0;
 
