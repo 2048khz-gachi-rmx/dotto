@@ -40,8 +40,8 @@ public class S3UploadService(IAmazonS3 s3Client, IOptions<S3Settings> s3Settings
         // The body is measured now, so the SDK never has to guess.
         request.Headers.ContentLength = body.Length;
 
-        if (filename is not null)
-            request.Headers.ContentDisposition = ContentDispositionFor(contentType, filename);
+        if (filename is not null && ContentDispositionFor(contentType, filename) is { } disposition)
+            request.Headers.ContentDisposition = disposition;
 
         await s3Client.PutObjectAsync(request, token);
 
@@ -96,11 +96,11 @@ public class S3UploadService(IAmazonS3 s3Client, IOptions<S3Settings> s3Settings
     }
 
     /// <summary>
-    /// Browsers download anything served as a file rather than a document, and `attachment` makes
-    /// a video a file even when the type says video. Inline for what a browser can play, the
-    /// header that marks an attachment for everything else.
+    /// Null for anything a browser or Discord renders: the mere presence of Content-Disposition is
+    /// enough for an unfurler to treat the link as a file to download, which costs the inline
+    /// player. Everything else keeps a filename for the save dialog.
     /// </summary>
-    private static string ContentDispositionFor(string? contentType, string filename)
+    private static string? ContentDispositionFor(string? contentType, string filename)
     {
         var playable = contentType is not null
                        && (contentType.StartsWith("video/", StringComparison.Ordinal)
@@ -109,8 +109,7 @@ public class S3UploadService(IAmazonS3 s3Client, IOptions<S3Settings> s3Settings
                            || contentType.StartsWith("text/", StringComparison.Ordinal)
                            || contentType == "application/pdf");
 
-        var disposition = playable ? "inline" : "attachment";
-        return $"{disposition}; filename*=UTF-8''{Uri.EscapeDataString(filename)}";
+        return playable ? null : $"attachment; filename*=UTF-8''{Uri.EscapeDataString(filename)}";
     }
 
     /// <summary>

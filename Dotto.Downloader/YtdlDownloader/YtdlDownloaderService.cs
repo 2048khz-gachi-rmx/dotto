@@ -120,14 +120,19 @@ public class YtdlDownloaderService(DownloaderSettings settings) : IDownloaderSer
             // i'm worried launching multiple concurrent yt-dlp's may hit ratelimits,
             // but fuck it we ball
             var task = DownloadVideo(query, dir.FullName, line, index.ToString(), format.FormatString, ct)
-                .ContinueWith(task => new DownloadedMedia
+                .ContinueWith(task =>
                 {
-                    Video = task.Result,
-                    FileSize = task.Result.Length,
-                    Number = currentIndex,
-                    Metadata = metadata,
-                    AudioFormat = format.AudioFormat,
-                    VideoFormat = format.VideoFormat
+                    var (video, extension) = task.Result;
+                    return new DownloadedMedia
+                    {
+                        Video = video,
+                        FileSize = video.Length,
+                        Number = currentIndex,
+                        Metadata = metadata,
+                        AudioFormat = format.AudioFormat,
+                        VideoFormat = format.VideoFormat,
+                        FileExtension = extension
+                    };
                 }, ct);
 
             downloadTasks.Add(task);
@@ -158,7 +163,7 @@ public class YtdlDownloaderService(DownloaderSettings settings) : IDownloaderSer
     /// <param name="ct"></param>
     /// <returns>MemoryStream of the downloaded video</returns>
     /// <exception cref="ApplicationException">yt-dlp exited with a non-zero exitcode</exception>
-    private async Task<Stream> DownloadVideo(string query,
+    private async Task<(Stream Video, string Extension)> DownloadVideo(string query,
         string dirPath, string infoJson,
         string index, string format, CancellationToken ct)
     {
@@ -197,10 +202,12 @@ public class YtdlDownloaderService(DownloaderSettings settings) : IDownloaderSer
         if (filepath.IsNullOrEmpty())
             throw new ApplicationException("yt-dlp didn't return filepath to the downloaded video");
 
-        return new FileStream(filepath,
+        // The produced file is the authority on its own container: the picked formats describe
+        // what was requested, and merging can land in a different one (mp4 video + opus audio).
+        return (new FileStream(filepath,
             FileMode.Open, FileAccess.Read, FileShare.Delete,
             16384,
-            FileOptions.DeleteOnClose);
+            FileOptions.DeleteOnClose), Path.GetExtension(filepath));
     }
 
     /// <summary>

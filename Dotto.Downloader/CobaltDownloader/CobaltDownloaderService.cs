@@ -134,7 +134,8 @@ public class CobaltDownloaderService(HttpClient httpClient) : IDownloaderService
                 Extension = Path.GetExtension(response.Filename)
             },
             VideoFormat = null,
-            AudioFormat = null
+            AudioFormat = null,
+            FileExtension = Path.GetExtension(response.Filename)
         };
     }
     
@@ -161,7 +162,8 @@ public class CobaltDownloaderService(HttpClient httpClient) : IDownloaderService
                 Extension = Path.GetExtension(response.Output.Filename)
             },
             VideoFormat = null,
-            AudioFormat = null
+            AudioFormat = null,
+            FileExtension = Path.GetExtension(response.Output.Filename)
         };
     }
 }

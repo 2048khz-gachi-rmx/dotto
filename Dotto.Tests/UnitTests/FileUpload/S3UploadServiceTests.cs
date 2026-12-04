@@ -28,13 +28,15 @@ public class S3UploadServiceTests
     }
 
     [Test]
-    public async Task Upload_SendsPlayableMediaInline()
+    public async Task Upload_LeavesPlayableMediaWithoutADisposition()
     {
+        // Discord's unfurler only builds a player when the header is absent; Firefox would honour
+        // inline, but a link that plays in the browser and not in chat is not what is wanted.
         var (service, sent) = CreateService();
 
         await service.UploadFile(new MemoryStream(new byte[16]), 16, "clip.webm", "video/webm", CancellationToken.None);
 
-        sent.ShouldHaveSingleItem().Disposition.ShouldStartWith("inline;");
+        sent.ShouldHaveSingleItem().Disposition.ShouldBeNull();
     }
 
     [Test]

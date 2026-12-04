@@ -15,6 +15,12 @@ public record DownloadedMedia : IDisposable, IAsyncDisposable
     public required FormatData? VideoFormat { get; init; }
     public required FormatData? AudioFormat { get; init; }
 
+    /// <summary>
+    /// Extension of the file the downloader actually wrote, without the dot. Null when the
+    /// downloader does not report one.
+    /// </summary>
+    public string? FileExtension { get; init; }
+
     public void Dispose()
     {
         Video.Dispose();
@@ -29,7 +35,14 @@ public record DownloadedMedia : IDisposable, IAsyncDisposable
 
     public string GetExtension()
     {
-        var extension = (VideoFormat ?? AudioFormat)?.Extension ?? "mp4";
+        // What the downloader produced beats what was requested: a picker chooses an mp4-video +
+        // opus-audio pair and yt-dlp then merges it into a container neither format named.
+        if (FileExtension is { Length: > 0 } produced)
+            return produced.TrimStart('.');
+
+        var extension = (VideoFormat ?? AudioFormat)?.Extension
+                        ?? Metadata.Extension?.TrimStart('.')
+                        ?? "mp4";
         
         if (VideoFormat == null && AudioFormat?.AudioCodec == "opus")
         {
