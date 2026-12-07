@@ -14,6 +14,11 @@ env:
   TESTCONTAINERS_RYUK_DISABLED: "true"
   # Must match PostgreSqlBuilder's default image in Dotto.Tests/TestContainers.cs
   POSTGRES_TEST_IMAGE: postgres:15.1
+  # The runner's SDK is cold on the first dotnet invocation; these skip the
+  # first-run experience, logo and telemetry ping.
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
 
 jobs:
   test:
@@ -70,9 +75,6 @@ jobs:
       contents: read
       packages: write
 
-    env:
-      IMAGE: ghcr.io/2048khz-gachi-rmx/dotto
-
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -87,48 +89,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push bot
-        uses: docker/build-push-action@v7
+      # Every image this repo publishes, defined in docker-bake.hcl. A single
+      # invocation builds all four concurrently in one BuildKit instead of
+      # serially, and each image gets its own actions-cache scope so they stop
+      # evicting each other's layers. The two sidecars the deployment compose
+      # needs are published too, so a deployment needs only docker-compose.yml,
+      # not a checkout.
+      - name: Build and push images
+        uses: docker/bake-action@v7
         with:
-          context: .
+          files: docker-bake.hcl
           push: true
-          tags: ${{ env.IMAGE }}:latest
-          # Persist buildkit layers (incl. the runtime stage + nuget restore)
-          # in the GitHub Actions cache so subsequent builds reuse them.
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: false
-
-      - name: Build and push sandbox
-        uses: docker/build-push-action@v7
-        with:
-          context: Dotto.Ai/sandbox-image
-          push: true
-          tags: ghcr.io/2048khz-gachi-rmx/dotto-sandbox:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: false
-
-      # The two sidecars the deployment compose uses. Published so a deployment
-      # needs only docker-compose.yml, not a checkout.
-      - name: Build and push sandbox egress firewall
-        uses: docker/build-push-action@v7
-        with:
-          context: .docker
-          file: .docker/sandbox-egress/Dockerfile
-          push: true
-          tags: ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: false
-
-      - name: Build and push socket protector
-        uses: docker/build-push-action@v7
-        with:
-          context: .docker
-          file: .docker/socket-protector/Dockerfile
-          push: true
-          tags: ghcr.io/2048khz-gachi-rmx/dotto-socket-protector:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          provenance: false
