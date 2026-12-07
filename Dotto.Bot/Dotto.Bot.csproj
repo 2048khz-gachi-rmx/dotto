@@ -21,7 +21,7 @@
   <ItemGroup>
     <!-- Design-time only (`dotnet ef`). Skipped for the release image build so the
          Docker restore graph does not drag in the Roslyn workspace packages. -->
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.10" Condition="'$(EfTools)' != 'false'">
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.15" Condition="'$(EfTools)' != 'false'">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>

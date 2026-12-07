@@ -10,12 +10,17 @@
     <ItemGroup>
       <!-- Design-time only (`dotnet ef`). Skipped for the release image build so the restore
            graph does not drag in the Roslyn workspace packages. -->
-      <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.10" Condition="'$(EfTools)' != 'false'">
+      <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15" Condition="'$(EfTools)' != 'false'">
         <PrivateAssets>all</PrivateAssets>
         <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       </PackageReference>
       <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.10" />
-      <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
+      <!-- 10.0.4 is the first release that requires EF Core 10.0.15; keeping the
+           provider and the EF packages on the same patch is what stops the
+           MSB3277 assembly-conflict warnings in every project that references
+           this one (the provider's nearest-wins EF reference would otherwise
+           compile against an older Relational than the app unifies to). -->
+      <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(EfTools)' == 'false'">

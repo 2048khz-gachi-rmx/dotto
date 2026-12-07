@@ -15,11 +15,11 @@
           <PrivateAssets>all</PrivateAssets>
           <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.10" />
-        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.10" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
+        <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
-        <PackageReference Include="MockQueryable.NSubstitute" Version="10.0.8" />
-        <PackageReference Include="NSubstitute" Version="6.0.0" />
+        <PackageReference Include="MockQueryable.NSubstitute" Version="10.0.13" />
+        <PackageReference Include="NSubstitute" Version="6.2.0" />
         <PackageReference Include="NSubstitute.Analyzers.CSharp" Version="1.0.17">
           <PrivateAssets>all</PrivateAssets>
           <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -31,7 +31,12 @@
         </PackageReference>
         <PackageReference Include="NUnit3TestAdapter" Version="5.1.0" />
         <PackageReference Include="Shouldly" Version="4.3.0" />
-        <PackageReference Include="Testcontainers.PostgreSql" Version="4.13.0" />
+        <!-- Tests compile against EF Core types directly, and MockQueryable's own
+             (nearest-wins) reference to it would otherwise pull the compiler onto
+             an older Microsoft.EntityFrameworkCore than the projects under test
+             resolve to, which is what the MSB3277 conflicts were about. -->
+        <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.15" />
+        <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
     </ItemGroup>
 
     <ItemGroup>
