@@ -61,7 +61,7 @@ public class S3UploadServiceTests
         s3.PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                var request = (PutObjectRequest)call[0];
+                var request = call.Arg<PutObjectRequest>().ShouldNotBeNull();
                 sent.Add(new Sent(
                     request.Headers.ContentLength,
                     request.InputStream?.CanSeek ?? false,

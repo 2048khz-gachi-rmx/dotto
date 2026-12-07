@@ -205,7 +205,7 @@ public class AgentRunMessageTests
             Duration, fileCount: 0);
 
         composed.HasOverflow.ShouldBeTrue();
-        composed.OverflowText.ShouldContain("Tool calls (6):");
+        composed.OverflowText.ShouldNotBeNull().ShouldContain("Tool calls (6):");
         composed.Content.ShouldNotContain("Tool calls");
         composed.Content.Length.ShouldBeLessThanOrEqualTo(AgentRunMessage.DiscordMessageLimit);
     }

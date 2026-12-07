@@ -1,4 +1,5 @@
 using Dotto.Ai.Agents.Sessions;
+using System.Runtime.Versioning;
 using Dotto.Ai.Settings;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -190,6 +191,7 @@ public class SessionOverviewWriterTests
     }
 
     [Test]
+    [SupportedOSPlatform("linux")]
     public async Task Write_SetsTheStoreModesExpectedByTheSandboxUser()
     {
         if (OperatingSystem.IsWindows())

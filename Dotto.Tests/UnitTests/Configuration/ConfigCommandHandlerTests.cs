@@ -62,7 +62,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().SetAsync<InteractionMessageProperties>(
             1, 2, 3, ConfigurationScope.Guild, null, "Test:Value", "hello");
 
-        result.Content.ShouldContain("Set `Test:Value`");
+        result.Content.ShouldNotBeNull().ShouldContain("Set `Test:Value`");
         await _store.Received(1).SetAsync(
             Arg.Is<ConfigurationTarget>(target =>
                 target.Scope == ConfigurationScope.Guild && target.TargetId == 2),
@@ -115,7 +115,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().SetAsync<InteractionMessageProperties>(
             1, 2, 3, ConfigurationScope.Global, null, "Test:Value", "hello");
 
-        result.Content.ShouldContain("Only the bot owner");
+        result.Content.ShouldNotBeNull().ShouldContain("Only the bot owner");
         await _store.DidNotReceiveWithAnyArgs()
             .SetAsync(default, default!, default!, default);
     }
@@ -131,7 +131,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().SetAsync<InteractionMessageProperties>(
             1, 2, 3, ConfigurationScope.Global, null, "Test:Value", "hello");
 
-        result.Content.ShouldContain("nope");
+        result.Content.ShouldNotBeNull().ShouldContain("nope");
         await _store.DidNotReceiveWithAnyArgs()
             .SetAsync(default, default!, default!, default);
     }
@@ -147,7 +147,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().SetAsync<InteractionMessageProperties>(
             1, 2, 3, ConfigurationScope.Global, null, "Test:Value", "hello");
 
-        result.Content.ShouldContain("unrecognized key");
+        result.Content.ShouldNotBeNull().ShouldContain("unrecognized key");
     }
 
     [Test]
@@ -168,7 +168,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().GetAsync<InteractionMessageProperties>(
             1, null, 3, ConfigurationScope.Global, null, "Test:ApiKey");
 
-        result.Content.ShouldContain("***");
+        result.Content.ShouldNotBeNull().ShouldContain("***");
         result.Content.ShouldNotContain("super-secret");
     }
 
@@ -185,7 +185,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().ListAsync<InteractionMessageProperties>(
             1, null, 3, ConfigurationScope.Global, null);
 
-        result.Content.ShouldContain("visible");
+        result.Content.ShouldNotBeNull().ShouldContain("visible");
         result.Content.ShouldContain("***");
         result.Content.ShouldNotContain("super-secret");
     }
@@ -199,7 +199,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().GetAsync<InteractionMessageProperties>(
             1, null, 3, ConfigurationScope.Global, null, "Test:Value");
 
-        result.Content.ShouldContain("not set");
+        result.Content.ShouldNotBeNull().ShouldContain("not set");
     }
 
     [Test]
@@ -213,7 +213,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().UnsetAsync<InteractionMessageProperties>(
             1, null, 3, ConfigurationScope.Global, null, "Test:Value");
 
-        result.Content.ShouldContain("Unset `Test:Value`");
+        result.Content.ShouldNotBeNull().ShouldContain("Unset `Test:Value`");
 
         // Rows for keys a later build renamed or removed must stay removable.
         _validator.DidNotReceiveWithAnyArgs().Validate(default!, default!, default, default!);
@@ -252,7 +252,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().GetAsync<InteractionMessageProperties>(
             1, null, 3, ConfigurationScope.Global, null, "Minio:SecretKey");
 
-        result.Content.ShouldContain("***");
+        result.Content.ShouldNotBeNull().ShouldContain("***");
         result.Content.ShouldNotContain("minio-secret");
     }
 
@@ -267,7 +267,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().ListAsync<InteractionMessageProperties>(
             1, null, 3, ConfigurationScope.Global, targetUserId: 9);
 
-        result.Content.ShouldContain("user 9");
+        result.Content.ShouldNotBeNull().ShouldContain("user 9");
         await _store.Received(1).ListAsync(
             Arg.Is<ConfigurationTarget>(target =>
                 target.Scope == ConfigurationScope.User && target.TargetId == 9),
@@ -282,7 +282,7 @@ public class ConfigCommandHandlerTests
         var result = await Build().ListAsync<InteractionMessageProperties>(
             1, 2, 3, ConfigurationScope.Guild, targetUserId: 9);
 
-        result.Content.ShouldContain("only applies to user scope");
+        result.Content.ShouldNotBeNull().ShouldContain("only applies to user scope");
         await _store.DidNotReceiveWithAnyArgs().ListAsync(default!, default);
     }
 

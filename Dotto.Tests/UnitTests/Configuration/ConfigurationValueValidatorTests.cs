@@ -109,7 +109,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("Opt:Number", "7", ConfigurationScope.Guild, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("startup");
+        result.Error.ShouldNotBeNull().ShouldContain("startup");
         result.Error.ShouldContain("global");
     }
 
@@ -119,7 +119,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("Opt:Tunnel:Target", "paste.rs", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("cannot be overridden");
+        result.Error.ShouldNotBeNull().ShouldContain("cannot be overridden");
     }
 
     [Test]
@@ -128,7 +128,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("Opt:Number", "abc", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("not a valid");
+        result.Error.ShouldNotBeNull().ShouldContain("not a valid");
     }
 
     [Test]
@@ -146,7 +146,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("Opt:Items", "a,b", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("scalar");
+        result.Error.ShouldNotBeNull().ShouldContain("scalar");
     }
 
     [Test]
@@ -155,7 +155,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("SomeOther:Key", "anything", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("not a known configuration key");
+        result.Error.ShouldNotBeNull().ShouldContain("not a known configuration key");
         result.Error.ShouldContain("Opt");
     }
 
@@ -165,7 +165,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("Opt:Missing", "anything", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("no such property");
+        result.Error.ShouldNotBeNull().ShouldContain("no such property");
         result.Error.ShouldContain("Opt:Number");
     }
 
@@ -178,7 +178,7 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate(key, "value", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("reserved");
+        result.Error.ShouldNotBeNull().ShouldContain("reserved");
     }
 
     [Test]
@@ -230,6 +230,6 @@ public class ConfigurationValueValidatorTests
         var result = Build().Validate("Opt", "value", ConfigurationScope.Global, Base());
 
         result.IsValid.ShouldBeFalse();
-        result.Error.ShouldContain("not a value");
+        result.Error.ShouldNotBeNull().ShouldContain("not a value");
     }
 }

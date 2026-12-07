@@ -42,7 +42,7 @@ public class ForkHooksTests
         var tool = ForkSessionTool.Create(feature, StoreWith(SessionHistorySerializer.Serialize(Stored)), Author);
 
         var result = (await Fork(tool, "abc123"))?.ToString();
-        result.ShouldContain("abc123");
+        result.ShouldNotBeNull().ShouldContain("abc123");
         feature.HasPending.ShouldBeTrue();
 
         var run = new AgentRun
@@ -79,7 +79,7 @@ public class ForkHooksTests
 
         var result = (await Fork(tool, "abc123"))?.ToString();
 
-        result.ShouldContain("No stored session");
+        result.ShouldNotBeNull().ShouldContain("No stored session");
         feature.HasPending.ShouldBeFalse();
     }
 
@@ -91,7 +91,7 @@ public class ForkHooksTests
 
         var result = (await Fork(tool, "abc123"))?.ToString();
 
-        result.ShouldContain("could not be read back");
+        result.ShouldNotBeNull().ShouldContain("could not be read back");
         feature.HasPending.ShouldBeFalse();
     }
 
@@ -104,7 +104,7 @@ public class ForkHooksTests
 
         var result = (await Fork(tool, "nope"))?.ToString();
 
-        result.ShouldContain("not a session id");
+        result.ShouldNotBeNull().ShouldContain("not a session id");
         await store.DidNotReceiveWithAnyArgs().LoadAsync(default, default!, default);
     }
 
@@ -142,7 +142,7 @@ public class ForkHooksTests
 
         var second = (await Fork(tool, "abc123"))?.ToString();
 
-        second.ShouldContain("already forked a session");
+        second.ShouldNotBeNull().ShouldContain("already forked a session");
     }
 
     [Test]
