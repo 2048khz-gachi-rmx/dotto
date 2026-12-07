@@ -223,7 +223,11 @@ public class MessageHistorySerializerTests
             ChannelId = 20,
             Author = User("dotto", SelfId),
             Content = "-# prompt: hello there\nHi!",
+            // JsonMessage.Interaction is obsolete in favour of InteractionMetadata, which carries
+            // no command name; the serializer still reads Name from the interaction.
+#pragma warning disable CS0618
             Interaction = new JsonMessageInteraction { Name = "ai", User = User("alice") },
+#pragma warning restore CS0618
             InteractionMetadata = new JsonMessageInteractionMetadata { User = User("alice") },
         });
 

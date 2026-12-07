@@ -38,7 +38,10 @@ internal static class MessageHistorySerializer
         XElement xml;
 
         // InteractionMetadata doesn't expose the name of the interaction. brilliant
+        // MessageInteraction.Name stays the only source for it, hence the obsolete access.
+#pragma warning disable CS0618
         var commandName = message.Interaction?.Name;
+#pragma warning restore CS0618
 
         // TODO: i think this logic shouldn't be here
         if (!commandName.IsNullOrWhitespace())

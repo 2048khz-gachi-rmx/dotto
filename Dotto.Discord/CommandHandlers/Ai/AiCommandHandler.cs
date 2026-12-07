@@ -50,9 +50,12 @@ public class AiCommandHandler(
 
         var selfUserId = SelfUserId!.Value;
 
+        // ToChatMessage returns null for messages with nothing to show; OfType<ChatMessage>
+        // drops those, so the list the assistant receives holds only real messages.
         var aiMessages = messages
             .Select(m => MessageHistorySerializer.ToChatMessage(m, selfUserId))
-            .Where(m => !(m?.Text).IsNullOrEmpty())
+            .OfType<ChatMessage>()
+            .Where(m => !m.Text.IsNullOrEmpty())
             .ToList();
 
         var queryXml = BuildSimpleHistoryElement(callerName, userRequest);
