@@ -105,7 +105,7 @@ public class ChatAssistant(
         await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)
             .RunAsync(cancellationToken);
 
-        return Respond(context, run, startTime);
+        return Respond(context, state, run, startTime);
     }
 
     private async Task ApplySystemPromptAsync(
@@ -154,16 +154,21 @@ public class ChatAssistant(
         return run;
     }
 
-    private ChatAssistantResponse Respond(ChatAssistantContext context, AgentRun run, DateTime startTime)
+    private ChatAssistantResponse Respond(
+        ChatAssistantContext context, RunState state, AgentRun run, DateTime startTime)
     {
         var duration = DateTime.UtcNow - startTime;
         logger.LogInformation(
             "Session {SessionId} completed in {Duration}s", context.SessionId, duration.TotalSeconds);
 
+        // The id the user can fork from is the stored row's id, not the timestamped one the sandbox
+        // and logs use: the footer has to name a session `ForkSession` will accept.
+        var sessionId = state.Overview?.SessionId ?? context.SessionId;
+
         return new ChatAssistantResponse
         {
-            Response = AnswerText(run, context.SessionId),
-            SessionId = context.SessionId,
+            Response = AnswerText(run, sessionId),
+            SessionId = sessionId,
             Attachments = context.Attachments,
             Duration = duration
         };

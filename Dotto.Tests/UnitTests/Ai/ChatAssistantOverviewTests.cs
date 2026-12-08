@@ -40,7 +40,7 @@ public class ChatAssistantOverviewTests
         var context = CreateContext();
         var assistant = CreateAssistant(new ScriptedClient("hello there"));
 
-        await assistant.Invoke(context, CancellationToken.None);
+        var response = await assistant.Invoke(context, CancellationToken.None);
 
         var overview = context.Overview.ShouldNotBeNull();
         overview.Answer.ShouldBe("hello there");
@@ -50,6 +50,9 @@ public class ChatAssistantOverviewTests
         overview.Turns.ShouldBe(1);
         overview.CallerId.ShouldBe(42UL);
         overview.ChannelId.ShouldBe(7UL);
+
+        // The advertised id must be the one `ForkSession` accepts, not the timestamped run id.
+        response.SessionId.ShouldBe(overview.SessionId);
     }
 
     [Test]

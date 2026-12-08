@@ -22,6 +22,9 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
     /// <summary>Room kept for the notice listing what the fork discarded.</summary>
     private const int NoticeBudget = 4000;
 
+    /// <summary>Marked at the point the listing was cut, which is always its newest end.</summary>
+    private const string OmittedMarker = "(later messages omitted)";
+
     public HookStep? OnRequest(IReadOnlyAgentRun run, AgentRequest request, CancellationToken ct)
     {
         if (!feature.HasPending)
@@ -81,15 +84,19 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
             if (string.IsNullOrWhiteSpace(text))
                 continue;
 
-            listing.Append(new XElement("message",
+            var element = new XElement("message",
                 new XAttribute("role", message.Role.Value),
-                text).ToString()).Append('\n');
+                text).ToString();
 
-            if (listing.Length >= NoticeBudget)
+            // Stop before overrunning the budget, and say which end was cut: the list runs oldest
+            // to newest, so what is missing is the tail.
+            if (listing.Length + element.Length + OmittedMarker.Length > NoticeBudget)
             {
-                listing.Append("(earlier messages omitted)\n");
+                listing.Append(OmittedMarker).Append('\n');
                 break;
             }
+
+            listing.Append(element).Append('\n');
         }
 
         var envelope = new XElement("system",
