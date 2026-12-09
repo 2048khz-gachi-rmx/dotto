@@ -12,6 +12,14 @@ variable "REGISTRY" {
   default = "ghcr.io/2048khz-gachi-rmx"
 }
 
+# Image tag for every target. CI sets this to `latest` for master builds and to
+# `branch-<name>` for manually dispatched branch builds, so a feature branch can
+# be deployed without ever overwriting `latest`. Both variables can also be
+# overridden from the environment (bake reads env vars of the same name).
+variable "TAG" {
+  default = "latest"
+}
+
 # Shared attributes, not built on its own (only reachable via `inherits`).
 target "defaults" {
   attest = ["type=provenance,disabled=true"]
@@ -29,7 +37,7 @@ target "bot" {
   inherits = ["defaults"]
 
   context = "."
-  tags    = ["${REGISTRY}/dotto:latest"]
+  tags    = ["${REGISTRY}/dotto:${TAG}"]
 
   cache-from = ["type=gha,scope=bot"]
   cache-to   = ["type=gha,scope=bot,mode=min,ignore-error=true"]
@@ -39,7 +47,7 @@ target "sandbox" {
   inherits = ["defaults"]
 
   context = "Dotto.Ai/sandbox-image"
-  tags    = ["${REGISTRY}/dotto-sandbox:latest"]
+  tags    = ["${REGISTRY}/dotto-sandbox:${TAG}"]
 
   cache-from = ["type=gha,scope=sandbox"]
   cache-to   = ["type=gha,scope=sandbox,mode=min,ignore-error=true"]
@@ -52,7 +60,7 @@ target "sandbox-firewall" {
 
   context    = ".docker"
   dockerfile = "sandbox-egress/Dockerfile"
-  tags       = ["${REGISTRY}/dotto-sandbox-firewall:latest"]
+  tags       = ["${REGISTRY}/dotto-sandbox-firewall:${TAG}"]
 }
 
 target "socket-protector" {
@@ -60,5 +68,5 @@ target "socket-protector" {
 
   context    = ".docker"
   dockerfile = "socket-protector/Dockerfile"
-  tags       = ["${REGISTRY}/dotto-socket-protector:latest"]
+  tags       = ["${REGISTRY}/dotto-socket-protector:${TAG}"]
 }

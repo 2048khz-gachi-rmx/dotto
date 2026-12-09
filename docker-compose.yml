@@ -9,10 +9,14 @@
 #
 # Stop everything, including the profile services:
 #   docker compose --profile sandbox down
+#
+# Every image is tagged with ${IMAGE_TAG:-latest}. Set IMAGE_TAG (in .env or the
+# environment) to deploy a non-master build, e.g. IMAGE_TAG=branch-my-feature.
+# All images share the tag so the bot and its sidecars always stay in step.
 services:
   dotto:
     container_name: dotto
-    image: "ghcr.io/2048khz-gachi-rmx/dotto:latest"
+    image: "ghcr.io/2048khz-gachi-rmx/dotto:${IMAGE_TAG:-latest}"
     env_file:
       - .env
     depends_on:
@@ -47,7 +51,7 @@ services:
       # Unused when the AI sandbox is disabled.
       DOCKER_HOST: "tcp://socket-protector:2375"
       # Pulled by sandbox-image below; the proxy does not allow pulls.
-      Ai__Sandbox__ImageTag: "ghcr.io/2048khz-gachi-rmx/dotto-sandbox:latest"
+      Ai__Sandbox__ImageTag: "ghcr.io/2048khz-gachi-rmx/dotto-sandbox:${IMAGE_TAG:-latest}"
       # Persistent storage and per-session control sockets.
       Ai__Sandbox__StorageBasePath: "/var/lib/dotto-sandbox"
       Ai__Sandbox__IpcBasePath: "/var/lib/dotto-sandbox-ipc"
@@ -57,7 +61,7 @@ services:
   # Pre-pulls the sandbox image (pulls are not whitelisted by the proxy).
   sandbox-image:
     profiles: ["sandbox"]
-    image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox:latest
+    image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox:${IMAGE_TAG:-latest}
     container_name: dotto_sandbox_image
     entrypoint: ["echo", "sandbox image present"]
     restart: "no"
@@ -68,7 +72,7 @@ services:
   sandbox-firewall:
     profiles: ["sandbox"]
     container_name: dotto_sandbox_firewall
-    image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:latest
+    image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:${IMAGE_TAG:-latest}
     network_mode: host
     read_only: true
     tmpfs:
@@ -88,7 +92,7 @@ services:
   socket-protector:
     profiles: ["sandbox"]
     container_name: dotto_socket_protector
-    image: ghcr.io/2048khz-gachi-rmx/dotto-socket-protector:latest
+    image: ghcr.io/2048khz-gachi-rmx/dotto-socket-protector:${IMAGE_TAG:-latest}
     hostname: socket-protector
     read_only: true
     cap_drop:

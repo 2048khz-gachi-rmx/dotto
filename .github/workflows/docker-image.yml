@@ -3,9 +3,19 @@ name: Build Docker container
 on:
   push:
     branches: [ master ]
+  # PRs still get tested (forks included, with a read-only token); only PRs whose
+  # branch lives in this repo are published, so no fork code reaches the registry.
+  pull_request:
+    types: [ opened, synchronize, reopened ]
   workflow_dispatch:
-  # i don't think pull_request should be here... but i do want to run tests on PRs. maybe later?
-  # pull_request:
+
+# One run per PR (or per ref). A new push cancels the PR run in flight, so two
+# runs cannot race to push the same `pr-<number>` tag and leave it pointing at
+# the older commit. Pushes to master only queue: cancelling a publish mid-push
+# is not worth saving a few minutes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Ryuk (Testcontainers' resource reaper) exists to clean up containers on a
@@ -65,7 +75,19 @@ jobs:
       run: dotnet test --no-build --verbosity normal
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    # Pushes to master publish `:latest`. A manual dispatch on any branch
+    # publishes `:branch-<name>` instead (see the Resolve tag step), so a
+    # feature branch can be tested on a deployment without touching `latest`.
+    #
+    # PRs publish `:pr-<number>` only when the head branch is in this repo: a
+    # same-repo branch means write access, and `pull_request` gives those runs a
+    # writable GITHUB_TOKEN plus secrets. Fork PRs are read-only and secretless,
+    # so they run tests and skip this job.
+    if: |
+      github.event_name == 'push' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
 
     needs: test
 
@@ -78,6 +100,22 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # Docker tags are [a-z0-9._-], max 128 chars. Branch names may contain
+      # slashes and uppercase, so mangle them into a valid tag of fixed shape.
+      # PRs get a short `pr-<number>`: checkout uses the merge commit, and this
+      # tag is re-pointed on every push to the PR.
+      - name: Resolve tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "tag=pr-${{ github.event.pull_request.number }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/master" ]; then
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          else
+            name=$(printf '%s' "${{ github.ref_name }}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9._-' '-' | cut -c1-100)
+            echo "tag=branch-${name}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
@@ -97,6 +135,9 @@ jobs:
       # not a checkout.
       - name: Build and push images
         uses: docker/bake-action@v7
+        env:
+          # Overrides the TAG variable in docker-bake.hcl.
+          TAG: ${{ steps.tag.outputs.tag }}
         with:
           files: docker-bake.hcl
           push: true
