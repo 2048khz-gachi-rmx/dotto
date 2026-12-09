@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 #
-# Internet-only egress for the sandbox bridge (ai-sandbox Decision 14).
+# Internet-only egress for sandbox and media-worker bridges.
 # Usage: sandbox-egress.sh [--apply|--remove|--status|--check|--serve]
-#   SANDBOX_BRIDGE   bridge interface to guard (default: br-sandbox)
+#   SANDBOX_BRIDGES  space-separated bridge interfaces to guard
+#                    (default: br-sandbox; SANDBOX_BRIDGE is the single-bridge fallback)
 #   SANDBOX_IPTABLES iptables binary (default: iptables)
 set -euo pipefail
 
-BRIDGE="${SANDBOX_BRIDGE:-br-sandbox}"
+BRIDGES_RAW="${SANDBOX_BRIDGES:-${SANDBOX_BRIDGE:-br-sandbox}}"
+read -r -a BRIDGES <<< "${BRIDGES_RAW}"
 # Alpine's nft binary needs iptables-legacy on legacy-backend hosts.
 IPT="${SANDBOX_IPTABLES:-iptables}"
 
@@ -33,12 +35,19 @@ require_root() {
     fi
 }
 
-validate_bridge() {
-    # The name is passed to iptables; allow only a plain interface name.
-    if [[ ! ${BRIDGE} =~ ^[A-Za-z0-9_.-]{1,15}$ ]]; then
-        log "invalid SANDBOX_BRIDGE: ${BRIDGE}"
+validate_bridges() {
+    if [[ ${#BRIDGES[@]} -eq 0 ]]; then
+        log "no bridges configured"
         exit 1
     fi
+    local bridge
+    for bridge in "${BRIDGES[@]}"; do
+        # The name is passed to iptables; allow only a plain interface name.
+        if [[ ! ${bridge} =~ ^[A-Za-z0-9_.-]{1,15}$ ]]; then
+            log "invalid bridge name: ${bridge}"
+            exit 1
+        fi
+    done
 }
 
 has_rule() { "${IPT}" -C "$@" 2>/dev/null; }
@@ -55,51 +64,89 @@ wait_for_docker_chains() {
     return 1
 }
 
-apply_rules() {
+apply_bridge_rules() {
+    local bridge="$1"
     # Insert in reverse so order matches DESTINATIONS and the RETURN stays first.
     local i
     for ((i = ${#DESTINATIONS[@]} - 1; i >= 0; i--)); do
         local dest="${DESTINATIONS[i]}"
-        if ! has_rule DOCKER-USER -i "${BRIDGE}" -d "${dest}" -j DROP; then
-            "${IPT}" -I DOCKER-USER 1 -i "${BRIDGE}" -d "${dest}" -j DROP
+        if ! has_rule DOCKER-USER -i "${bridge}" -d "${dest}" -j DROP; then
+            "${IPT}" -I DOCKER-USER 1 -i "${bridge}" -d "${dest}" -j DROP
         fi
     done
 
     # Must precede the private-range DROPs: Docker accepts intra-bridge traffic.
-    if ! has_rule DOCKER-USER -i "${BRIDGE}" -o "${BRIDGE}" -j RETURN; then
-        "${IPT}" -I DOCKER-USER 1 -i "${BRIDGE}" -o "${BRIDGE}" -j RETURN
+    # Both the sandbox bridge (bot uses sockets) and the media bridge (bot calls
+    # the worker API) need this rule; it is what keeps same-bridge traffic alive.
+    if ! has_rule DOCKER-USER -i "${bridge}" -o "${bridge}" -j RETURN; then
+        "${IPT}" -I DOCKER-USER 1 -i "${bridge}" -o "${bridge}" -j RETURN
     fi
 
-    if ! has_rule INPUT -i "${BRIDGE}" -m conntrack --ctstate NEW -j DROP; then
-        "${IPT}" -I INPUT 1 -i "${BRIDGE}" -m conntrack --ctstate NEW -j DROP
+    if ! has_rule INPUT -i "${bridge}" -m conntrack --ctstate NEW -j DROP; then
+        "${IPT}" -I INPUT 1 -i "${bridge}" -m conntrack --ctstate NEW -j DROP
     fi
 }
 
-remove_rules() {
-    while has_rule DOCKER-USER -i "${BRIDGE}" -o "${BRIDGE}" -j RETURN; do
-        "${IPT}" -D DOCKER-USER -i "${BRIDGE}" -o "${BRIDGE}" -j RETURN
+apply_rules() {
+    local bridge
+    for bridge in "${BRIDGES[@]}"; do
+        apply_bridge_rules "${bridge}"
+    done
+}
+
+remove_bridge_rules() {
+    local bridge="$1"
+    while has_rule DOCKER-USER -i "${bridge}" -o "${bridge}" -j RETURN; do
+        "${IPT}" -D DOCKER-USER -i "${bridge}" -o "${bridge}" -j RETURN
     done
 
     local i
     for ((i = 0; i < ${#DESTINATIONS[@]}; i++)); do
         local dest="${DESTINATIONS[i]}"
-        while has_rule DOCKER-USER -i "${BRIDGE}" -d "${dest}" -j DROP; do
-            "${IPT}" -D DOCKER-USER -i "${BRIDGE}" -d "${dest}" -j DROP
+        while has_rule DOCKER-USER -i "${bridge}" -d "${dest}" -j DROP; do
+            "${IPT}" -D DOCKER-USER -i "${bridge}" -d "${dest}" -j DROP
         done
     done
 
-    while has_rule INPUT -i "${BRIDGE}" -m conntrack --ctstate NEW -j DROP; do
-        "${IPT}" -D INPUT -i "${BRIDGE}" -m conntrack --ctstate NEW -j DROP
+    while has_rule INPUT -i "${bridge}" -m conntrack --ctstate NEW -j DROP; do
+        "${IPT}" -D INPUT -i "${bridge}" -m conntrack --ctstate NEW -j DROP
+    done
+}
+
+remove_rules() {
+    local bridge
+    for bridge in "${BRIDGES[@]}"; do
+        remove_bridge_rules "${bridge}"
     done
 }
 
 show_status() {
-    "${IPT}" -S DOCKER-USER | grep -- "-i ${BRIDGE} " || true
-    "${IPT}" -S INPUT | grep -- "-i ${BRIDGE} " || true
+    local bridge
+    for bridge in "${BRIDGES[@]}"; do
+        "${IPT}" -S DOCKER-USER | grep -- "-i ${bridge} " || true
+        "${IPT}" -S INPUT | grep -- "-i ${bridge} " || true
+    done
+}
+
+check_rules() {
+    local ok=0 bridge dest
+    for bridge in "${BRIDGES[@]}"; do
+        has_rule DOCKER-USER -i "${bridge}" -o "${bridge}" -j RETURN || ok=1
+        for dest in "${DESTINATIONS[@]}"; do
+            has_rule DOCKER-USER -i "${bridge}" -d "${dest}" -j DROP || ok=1
+        done
+        has_rule INPUT -i "${bridge}" -m conntrack --ctstate NEW -j DROP || ok=1
+    done
+    if [[ ${ok} -eq 0 ]]; then
+        log "rules present on ${BRIDGES[*]}"
+        exit 0
+    fi
+    log "rules missing on ${BRIDGES[*]}"
+    exit 1
 }
 
 require_root
-validate_bridge
+validate_bridges
 
 case "${1:---apply}" in
     --apply)
@@ -107,33 +154,24 @@ case "${1:---apply}" in
             log "error: DOCKER-USER chain not found: is docker running, and is '${IPT}' the same backend as the daemon? Set SANDBOX_IPTABLES=iptables-legacy if the host uses legacy iptables."
             exit 1
         fi
-        if ! ip link show "${BRIDGE}" >/dev/null 2>&1; then
-            log "warning: ${BRIDGE} does not exist yet; rules will apply once the network is created"
-        fi
+        for bridge in "${BRIDGES[@]}"; do
+            if ! ip link show "${bridge}" >/dev/null 2>&1; then
+                log "warning: ${bridge} does not exist yet; rules will apply once the network is created"
+            fi
+        done
         apply_rules
-        log "egress containment active on ${BRIDGE}"
+        log "egress containment active on ${BRIDGES[*]}"
         ;;
     --remove)
         remove_rules
-        log "egress containment removed from ${BRIDGE}"
+        log "egress containment removed from ${BRIDGES[*]}"
         ;;
     --status)
         show_status
         ;;
     --check)
         # Sidecar healthcheck: exit 0 only if every rule is present.
-        ok=0
-        has_rule DOCKER-USER -i "${BRIDGE}" -o "${BRIDGE}" -j RETURN || ok=1
-        for dest in "${DESTINATIONS[@]}"; do
-            has_rule DOCKER-USER -i "${BRIDGE}" -d "${dest}" -j DROP || ok=1
-        done
-        has_rule INPUT -i "${BRIDGE}" -m conntrack --ctstate NEW -j DROP || ok=1
-        if [[ ${ok} -eq 0 ]]; then
-            log "rules present on ${BRIDGE}"
-            exit 0
-        fi
-        log "rules missing on ${BRIDGE}"
-        exit 1
+        check_rules
         ;;
     --serve)
         # Apply once and stay alive so compose can remove the rules on down.
@@ -143,7 +181,7 @@ case "${1:---apply}" in
             exit 1
         fi
         apply_rules
-        log "egress containment active on ${BRIDGE}"
+        log "egress containment active on ${BRIDGES[*]}"
         while :; do
             sleep 3600 &
             wait $! || true

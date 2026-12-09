@@ -26,6 +26,7 @@ public class TextCommand(IServiceProvider serviceProvider, RestClient client) : 
         {
             var uploadLimit = DownloadCommandHandler.GetMaxDiscordFileSize(Context.Guild);
             var msg = await _downloadHandler.CreateMessage<ReplyMessageProperties>(uri, audioOnly, uploadLimit);
+            await using var _ = msg;
             var replyTask = ReplyAsync(msg.Message);
             
             await Context.Message.SuppressEmbeds();

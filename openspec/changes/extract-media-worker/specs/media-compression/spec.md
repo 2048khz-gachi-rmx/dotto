@@ -11,7 +11,9 @@ results and failure handling — now that encoding is a media-worker job instead
 
 The bot SHALL send the input video stream and the selected compression method to the media
 worker and SHALL receive the encoded stream from it. The bot SHALL NOT run ffmpeg itself and
-SHALL NOT buffer the entire input or output in memory.
+SHALL NOT buffer the entire input or output in memory. Input whose length is unknown (a
+non-seekable source) MAY be spooled to a bot-owned temp file to learn its length; the bot SHALL
+remove it after the request. The bot SHALL write no ffmpeg input, output or pass-log files.
 
 #### Scenario: Attachment is encoded by the worker
 - **WHEN** a user posts a video in a channel with the recompress flag
@@ -85,8 +87,11 @@ crashing the event handler.
 ### Requirement: Concurrent Compressions Are Bounded
 
 The number of compression jobs the bot submits concurrently SHALL be bounded, and excess work
-SHALL wait rather than starting unbounded worker jobs.
+SHALL wait for a free worker slot for a bounded period rather than starting unbounded worker
+jobs; a still-saturated worker SHALL fail the request with an explicit busy error, which the
+bot SHALL surface to the user.
 
 #### Scenario: Burst of videos
 - **WHEN** several videos require compression at once
-- **THEN** no more than the configured number of worker compression jobs run concurrently
+- **THEN** no more than the configured number of worker compression jobs run concurrently, and
+  excess requests either wait for a slot or fail with an explicit busy error

@@ -74,6 +74,16 @@ jobs:
     - name: Test
       run: dotnet test --no-build --verbosity normal
 
+    - name: Set up Python for media worker tests
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.13'
+
+    - name: Test media worker
+      run: |
+        python -m pip install --require-hashes -r media-worker/requirements.txt
+        python -m unittest discover -s media-worker/tests -v
+
   publish:
     # Pushes to master publish `:latest`. A manual dispatch on any branch
     # publishes `:branch-<name>` instead (see the Resolve tag step), so a
@@ -128,7 +138,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Every image this repo publishes, defined in docker-bake.hcl. A single
-      # invocation builds all four concurrently in one BuildKit instead of
+      # invocation builds all five concurrently in one BuildKit instead of
       # serially, and each image gets its own actions-cache scope so they stop
       # evicting each other's layers. The two sidecars the deployment compose
       # needs are published too, so a deployment needs only docker-compose.yml,

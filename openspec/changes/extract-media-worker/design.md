@@ -6,9 +6,10 @@ Today `YtdlDownloaderService` spawns `yt-dlp` as a child of the bot, and `Ffmpeg
 `ffmpeg`; both run in the bot's process tree, filesystem namespace and network namespace. The
 bot image installs both tools (plus Deno for yt-dlp), and `docker-compose.yml` mounts
 `./dotto_resources` into the bot for the cookies file. The AI sandbox already demonstrates the
-target pattern: a container with a stdlib Python HTTP server, shared-secret auth, read-only
-rootfs, tmpfs scratch, and host iptables rules that allow only public egress
-(`.docker/sandbox-egress.sh`).
+containment pattern: a separate container with a private HTTP API, private network binding,
+read-only rootfs, tmpfs scratch, and host iptables rules that allow only public egress
+(`.docker/sandbox-egress.sh`). The worker uses a different HTTP stack (see Decisions), but the
+isolation model is the same.
 
 Two constraints shape the split:
 
@@ -50,14 +51,35 @@ rootfs, non-root user and egress filter, not from freshness.
 *Alternative rejected:* per-job sandbox containers (stronger filesystem reset, but slower,
 requires Docker API usage and lifecycle management).
 
-### Python stdlib control server
+### Starlette on uvicorn (ASGI)
 
-The image needs Python for yt-dlp anyway, and the sandbox server already establishes the pattern
-(`Dotto.Ai/sandbox-image/server.py`): `http.server`, explicit `Content-Length`, hand-rolled
-routing, no framework. A .NET worker would add an ASP.NET runtime image and a second build graph
-for no benefit.
+The image needs Python for yt-dlp anyway. The HTTP layer is Starlette on uvicorn
+(`media-worker/requirements.txt`: 7 hash-pinned pure-Python wheels, ~3.4 MB of downloads next
+to yt-dlp, static ffmpeg and Deno). `media-worker/worker.py` holds the yt-dlp/ffmpeg logic so
+`media-worker/server.py` is only routing, body limits and streaming; the Docker image copies
+both.
 
-*Alternative rejected:* ASP.NET minimal API worker (heavier image, more code, no reuse).
+*Why the threaded `http.server` was replaced:* `POST /download` materializes all N files (up
+to 20) in `/work` before any GET, and a threaded server holds one thread on a blocking
+`wfile.write(chunk)` per transfer. With 12 threads, opening every file of a job at once
+starved the pool, so the bot had to open GETs lazily and refcount disposals to keep jobs alive.
+ASGI streams N concurrent responses with per-response backpressure for ~20 MiB of buffers;
+the bot opens all its streams up front instead. An ASGI admission middleware and an
+`asyncio.Semaphore` for child processes replace the thread-pool caps, and an ASGI `receive`
+disconnect watcher plus task cancellation replace the `select`-based socket watcher. Admission
+always exempts `/ping`, so a saturated worker does not fail its Docker healthcheck and restart
+with active jobs.
+
+*Alternatives considered:* ASP.NET minimal API worker (heavier image, more code, no reuse);
+FastAPI (adds pydantic validation and OpenAPI that byte-stream endpoints with hand-written
+limits do not use); a stdlib asyncio server (stdlib has no HTTP/1.1 server, so it needs h11 or
+a hand-rolled parser); the original stdlib `http.server` (see above).
+
+*Known limitation:* unlike the sandbox control plane (one ephemeral instance per AI session),
+this worker is a single long-lived service shared by every guild and potentially multiple bot
+shards. 64 concurrent requests, 3 concurrent child processes and 3 GiB / 2 GiB tmpfs are real
+ceilings. Scaling past them needs multiple worker replicas with sticky job routing (or shared
+job storage); replicas are out of scope.
 
 ### Probe then download, with format selection still in the bot
 
@@ -88,7 +110,10 @@ the sandbox review closed); tar/multipart stream (custom parser, no per-file dec
 Compression has no metadata/selection phase: one input, one output. `PUT /compress` takes the
 raw input with `Content-Length` and returns the encoded bytes with size/extension headers. The
 worker spools the input to tmpfs because two-pass VP9 must read it twice, then spools the output
-so it can send a `Content-Length`. The bot never buffers the file and never writes a temp file.
+so it can send a `Content-Length`. The bot streams the input from its source without buffering
+it in memory; if the input length is unknown (non-seekable source), the client spools it to a
+bot-owned temp file to learn the length, which is removed after the request. The encoded output
+is never buffered by the bot.
 
 ### Bot adapters and the client library
 
@@ -102,22 +127,22 @@ library; neither references `Dotto.Application`, so layering is preserved.
 *Alternatives rejected:* duplicate clients in both projects; put the client in
 `Dotto.Common` (a shared HTTP dependency does not belong in the dependency-free utility project).
 
-### Worker job lifetime: refcount plus TTL
+### Worker job lifetime: disposal count plus TTL
 
-`DownloadedMedia.Video` is a lazy, forward-only stream that opens the file GET on first read and
-reports `Length` from the manifest. A per-job coordinator counts the job's files; when every file
-stream has been opened and disposed, the bot sends `DELETE /jobs/{id}`. If any stream is never
-consumed (a handler returns early), the worker's retention reaper (default 10 minutes) removes
-the job. This removes the need for handlers to know about jobs, and existing stream leaks degrade
-to a bounded delay rather than unbounded disk growth.
+`DownloadedMedia.Video` is an eagerly opened, forward-only stream that reports `Length` from
+the manifest. A per-job coordinator counts open streams; when all of them are disposed, the
+bot sends `DELETE /jobs/{id}`. If any stream is never consumed (a handler returns early), the
+worker's retention reaper (default 10 minutes) removes the job. This removes the need for
+handlers to know about jobs, and existing stream leaks degrade to a bounded delay rather than
+unbounded disk growth. The coordinator is just a counter now that streams open up front.
 
 *Alternative rejected:* bot-supplied paths / shared volume; per-file DELETE (would delete
 siblings still being uploaded).
 
 ### Fail closed, no local fallback
 
-`MediaWorker:BaseUrl` and `MediaWorker:Token` are required when download or compression is
-enabled. The bot validates both at startup and reports an explicit unavailable error at call
+`MediaWorker:BaseUrl` is required when download or compression is
+enabled. The bot validates it at startup and reports an explicit unavailable error at call
 time if the worker cannot be reached. A config switch that silently falls back to in-process
 execution would recreate the original risk and is deliberately not offered. Local development
 runs the worker (`docker compose up media-worker` or `python3 media-worker/server.py`).
@@ -128,12 +153,17 @@ Add a `media` bridge (`br-media`, pinned name/subnet, configurable `MEDIA_SUBNET
 `dotto` and `media`; the worker joins only `media`. The worker is therefore off the network that
 carries PostgreSQL, the socket proxy and the sandbox control plane. Intra-bridge communication
 must stay enabled so the bot can reach the worker; the consequence is that the worker can also
-reach the bot's `media`-network address, where the bot exposes no listener.
+reach the bot's `media`-network address, where the bot exposes no listener. The worker has no
+application-level authentication because only the bot is attached to the bridge and no host port
+is published; the network boundary is the control.
 
-Extend `.docker/sandbox-egress.sh` to guard a set of bridges (`SANDBOX_BRIDGES="br-sandbox
-br-media"`) rather than one, and keep its existing rules: drop private/loopback/link-local/CGNAT
-destinations on the bridge, drop NEW connections from the bridge to the host, and return
-intra-bridge traffic first. The same IPv4-only / IPv6-disabled caveat applies.
+Extend `.docker/sandbox-egress.sh` to guard a set of bridges (`SANDBOX_BRIDGES`) and keep its
+existing rules: drop private/loopback/link-local/CGNAT destinations on the bridge, drop NEW
+connections from the bridge to the host, and return intra-bridge traffic first. The sandbox
+compose profile guards `br-sandbox`; a separate always-on `media-firewall` service guards
+`br-media`, because the worker starts without the sandbox profile and its SSRF boundary must not
+depend on an optional service. `media-worker` waits for that firewall's healthcheck. The same
+IPv4-only / IPv6-disabled caveat applies.
 
 ### URL policy is defense in depth, not the boundary
 
@@ -145,10 +175,14 @@ logs and extractor code paths.
 
 ### Worker process supervision
 
-Each job runs as a process group (`start_new_session=True`); timeout or client disconnect kills
-the group (`os.killpg`) so yt-dlp/ffmpeg children cannot outlive the request. Downloads and
-encodes use argv arrays (no shell), with `--` before the URL and no interpolation of query text
-into an argument string. Scratch lives under `/work` (tmpfs) and is removed by the job reaper.
+Each child runs as a process group (`asyncio.create_subprocess_exec` with
+`start_new_session=True`); timeout, client disconnect or task cancellation kills the group
+(`os.killpg`) so yt-dlp/ffmpeg children cannot outlive the request. stdout/stderr are pumped
+concurrently with bounded buffers, and an `asyncio.Semaphore` caps concurrent children. Entries
+within a job run in an `asyncio.TaskGroup`, which cancels siblings on the first failure.
+Downloads and encodes use argv arrays (no shell), with `--` before the URL and no interpolation
+of query text into an argument string. Scratch lives under `/work` (tmpfs) and is removed by
+the job reaper.
 
 ## Risks / Trade-offs
 
@@ -164,12 +198,19 @@ into an argument string. Scratch lives under `/work` (tmpfs) and is removed by t
   and mount the resources directory only into the worker.
 - **DNS rebinding/redirects bypass the app-level URL check** → L3 egress filter is the control;
   keep IPv6 disabled and do not add private routes to the media bridge.
-- **Long jobs occupy worker slots** → per-job timeout plus a concurrency cap convert the bot's
-  current unbounded fan-out into visible backpressure; bot-side queueing remains out of scope.
-- **Compression input length may be unknown** → callers currently have HTTP responses or
-  sandbox streams with known lengths. If a stream has no length, the bot spools to a bot-owned
-  temp file to learn the length; it still runs no process. The stream is removed after the
-  request.
+- **Long jobs occupy worker slots** → per-child timeout, a process semaphore and an ASGI
+  admission cap (503 busy past the cap, with `/ping` exempt) convert the bot's current unbounded
+  fan-out into visible backpressure; a per-send idle timeout also prevents a client that stops
+  reading from holding a request or scratch directory forever. A multi-entry download job is bounded by
+  `ceil(N / parallelism) × per-child timeout` rather than a single per-job deadline, and the
+  bot's `RequestTimeout` caps the whole `/download` request (an over-long job surfaces as a
+  worker-unavailable error rather than hanging). Excess compression requests wait for a free
+  slot for a bounded time (`MEDIA_COMPRESS_QUEUE_WAIT_SECONDS`, default 60 s) before failing
+  with a busy error; bot-side queueing remains out of scope.
+- **Compression input length may be unknown** → the bot streams attachments with
+  `ResponseHeadersRead`, so the worker client sees a non-seekable stream. If a stream has no
+  length, the bot spools to a bot-owned temp file to learn the length; it still runs no process.
+  The temp file is removed after the request.
 - **Probe payload size** → info JSON for a large playlist can be large; cap `max_entries` and
   the probe response body, and keep the existing per-entry handling.
 - **Compression output is non-seekable** → `CompressCommandHandler` currently calls
@@ -179,16 +220,17 @@ into an argument string. Scratch lives under `/work` (tmpfs) and is removed by t
 ## Migration Plan
 
 1. Land the worker image, server, compose service and egress rules alongside the current bot.
-   The worker is idle and the bot is unchanged; verify `/ping`, auth rejection and egress from
+   The worker is idle and the bot is unchanged; verify `/ping` and egress from
    inside the worker.
 2. Add `Dotto.MediaWorker` and the adapters, switch the DI registrations, add
-   `MediaWorker:BaseUrl`/`Token`. Deploy the new bot image. The old image still contains the
+   `MediaWorker:BaseUrl`. Deploy the new bot image. The old image still contains the
    in-process tools, so rollback is a redeploy of the previous tag with the worker stopped.
 3. After validation, remove yt-dlp/ffmpeg/Deno from the bot image, delete the in-process
    runners and the bot's `dotto_resources` mount, and move that mount to the worker.
 
-The database schema is unchanged. `.env` gains worker settings; existing deployments without
-them boot but report media operations as unavailable (fail closed).
+The database schema is unchanged. `.env` gains worker settings; because
+`MediaWorker:BaseUrl` is validated at startup, a bot started without it refuses to
+start rather than running without media capabilities (fail closed).
 
 ## Open Questions
 

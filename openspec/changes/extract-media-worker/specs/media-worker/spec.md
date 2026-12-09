@@ -3,7 +3,7 @@
 ## Purpose
 
 Defines the out-of-process media service that performs every yt-dlp extraction and ffmpeg encode
-for the bot, exposes them as authenticated streaming HTTP jobs, and runs under the same
+for the bot, exposes them as streaming HTTP jobs, and runs under the same
 internet-only containment as the AI sandbox.
 
 ## ADDED Requirements
@@ -22,26 +22,27 @@ and the bot SHALL interact with it only through the defined HTTP API.
 - **WHEN** the worker cannot be reached
 - **THEN** the operation reports an explicit worker-unavailable error and the bot does not fall back to running a local media process
 
-### Requirement: Authenticated API
+### Requirement: Private Network Only
 
-Every worker request SHALL carry a shared secret in a dedicated header. A missing or incorrect
-secret SHALL be rejected with HTTP 401 before any job is created. A worker configured without a
-secret SHALL reject every request with HTTP 503. Secrets SHALL be compared in constant time and
-SHALL NOT be logged.
+The worker SHALL listen only on the dedicated `media` bridge, SHALL publish no host ports, and
+SHALL have no application-level authentication because no other container is attached to that
+bridge. The bot SHALL be the only client.
 
-#### Scenario: Unauthenticated request rejected
-- **WHEN** a request omits the secret or supplies the wrong value
-- **THEN** the worker responds 401 and starts no job
+#### Scenario: No host exposure
+- **WHEN** a process outside the `media` bridge tries to reach the worker
+- **THEN** there is no published port and the connection fails
 
-#### Scenario: Unconfigured worker fails closed
-- **WHEN** the worker starts without a configured secret
-- **THEN** every request receives 503 and no job runs
+#### Scenario: Worker unavailable
+- **WHEN** the bot cannot reach the worker on the bridge
+- **THEN** the operation fails closed instead of falling back to local process execution
 
 ### Requirement: Metadata Probe
 
 `POST /probe` SHALL accept the query and a maximum entry count, run yt-dlp in simulate/dump-json
 mode, and return each entry's index and raw extraction metadata without downloading media. The
-probe SHALL write no files and SHALL NOT persist state between requests.
+returned entry count SHALL NOT exceed the requested maximum even if yt-dlp prints more entries.
+The probe SHALL write no job or work files; it MAY refresh the operator-provided cookie jar
+mounted read-write for that purpose. The probe SHALL NOT persist state between requests.
 
 #### Scenario: Playlist probe returns raw entries
 - **WHEN** the bot probes a playlist query with a maximum of three entries
@@ -80,6 +81,35 @@ be readable only while the job is retained.
 - **WHEN** the bot requests a file after the job's retention window elapsed
 - **THEN** the worker responds 404
 
+### Requirement: Concurrent File Streaming
+
+The worker SHALL serve all of a job's file streams concurrently over an async HTTP server with
+per-response backpressure, and SHALL NOT pin one thread per open stream. Opening every file of
+a job at once SHALL NOT starve other requests. Concurrent requests SHALL be capped explicitly;
+a request past the cap SHALL be rejected with a busy error.
+
+#### Scenario: Whole playlist opened at once
+- **WHEN** the bot opens every file stream of a 20-entry job before reading any of them
+- **THEN** all streams are served concurrently and `/ping` still answers
+
+#### Scenario: Request cap exceeded
+- **WHEN** more concurrent HTTP requests arrive than the configured cap
+- **THEN** the excess request is rejected with a busy error
+
+### Requirement: Health Check And Stream Idle Timeout
+
+The health-check endpoint SHALL remain available at the request-admission cap. Streaming
+response writes SHALL have an idle timeout so a client that stops reading cannot retain request
+resources indefinitely.
+
+#### Scenario: Busy worker stays healthy
+- **WHEN** the worker is at its request-admission cap
+- **THEN** `/ping` still answers so the worker is not restarted
+
+#### Scenario: Client stops reading
+- **WHEN** a client stops reading a streaming response past the idle timeout
+- **THEN** the response closes and its request resources are released
+
 ### Requirement: Compression Streaming
 
 `PUT /compress` SHALL accept the raw input bytes with an explicit `Content-Length`, plus the
@@ -99,9 +129,10 @@ output. The input SHALL be spooled to the worker's scratch space and removed wit
 ### Requirement: URL Fetch Policy
 
 The worker SHALL accept only absolute `http` or `https` URLs and yt-dlp search-query forms.
-It SHALL reject other schemes and any URL whose resolved addresses are loopback, private,
-link-local, CGNAT or cloud-metadata addresses, including after redirects. Rejection SHALL occur
-before yt-dlp is started.
+It SHALL reject other schemes and any submitted URL whose resolved addresses are loopback,
+private, link-local, CGNAT or cloud-metadata addresses before yt-dlp is started. Redirect targets
+SHALL be constrained by the L3 egress policy; the worker does not preflight redirect chains in
+user space.
 
 #### Scenario: Internal host rejected
 - **WHEN** a download is submitted for `http://postgres:5999/` or `http://169.254.169.254/`
@@ -119,9 +150,8 @@ before yt-dlp is started.
 
 The worker container SHALL run with a read-only root filesystem, all Linux capabilities dropped,
 `no-new-privileges`, a non-root user, a process-count limit, tmpfs mounts for scratch
-(`/work`) and `/tmp`, and no Docker or Podman socket. Its environment SHALL contain only the
-worker secret and worker configuration, never the Discord token, database credentials, S3 keys
-or LLM keys.
+(`/work`) and `/tmp`, and no Docker or Podman socket. Its environment SHALL contain only
+worker configuration, never the Discord token, database credentials, S3 keys or LLM keys.
 
 #### Scenario: No Docker socket
 - **WHEN** a process inside the worker tries to reach a Docker API socket
@@ -147,9 +177,9 @@ ranges. The worker SHALL NOT be attached to the network carrying PostgreSQL or t
 
 ### Requirement: Resource And Concurrency Bounds
 
-The worker SHALL cap concurrently running jobs, SHALL enforce a per-request timeout, SHALL kill
-the whole process group of a timed-out or cancelled job, and SHALL bound scratch usage through
-the `/work` tmpfs size. A job that exceeds a bound SHALL fail with an explicit error and SHALL
+The worker SHALL cap concurrently running jobs and HTTP requests, SHALL enforce a per-request
+timeout, SHALL kill the whole process group of a timed-out or cancelled job, and SHALL bound
+scratch usage through the `/work` tmpfs size. A job that exceeds a bound SHALL fail with an explicit error and SHALL
 leave no running child processes.
 
 #### Scenario: Timed-out job leaves no children

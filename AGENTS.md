@@ -1,6 +1,6 @@
 # Dotto - Discord Bot
 
-A .NET 9 Discord bot that downloads media from URLs and posts it to Discord. Uses NetCord, PostgreSQL, optional S3 overflow storage, yt-dlp/Cobalt download backends, and ffmpeg video compression.
+A .NET 10 Discord bot that downloads media from URLs and posts it to Discord. Uses NetCord, PostgreSQL, optional S3 overflow storage, a separate media worker for yt-dlp/Cobalt downloads and ffmpeg video compression.
 
 ## Instructions
 
@@ -23,7 +23,8 @@ Dotto.Bot (entry point)
               └── Dotto.Ffmpeg.Contracts (compression interfaces)
   └── Dotto.Downloader (media download implementations)
   └── Dotto.FileUpload (S3 storage)
-  └── Dotto.Ffmpeg (ffmpeg compression)
+  └── Dotto.Ffmpeg (compression implementations)
+  └── Dotto.MediaWorker (media worker HTTP client)
 ```
 
 | Project | Purpose |
@@ -34,29 +35,31 @@ Dotto.Bot (entry point)
 | **Dotto.Domain** | Entities (`ChannelFlags`, `DownloadedMediaRecord`). Depends only on `Dotto.Common`. |
 | **Dotto.Common** | Shared utilities. No project dependencies. |
 | **Dotto.Downloader.Contracts** | Pure interfaces: `IDownloaderService`, `DownloadedMedia`, `DownloaderType`. |
-| **Dotto.Downloader** | `YtdlDownloaderService` (yt-dlp process) and `CobaltDownloaderService` (HTTP API). |
+| **Dotto.Downloader** | `WorkerYtdlDownloaderService` (media worker) and `CobaltDownloaderService` (HTTP API). |
 | **Dotto.Database** | EF Core + Npgsql. `DottoDbContext`, configurations, migrations. Does not reference `Dotto.Application`. |
 | **Dotto.FileUpload** | S3 upload via `S3UploadService`. Optional — skipped if `Minio.BaseUrl` is null. |
 | **Dotto.Ffmpeg.Contracts** | Pure interfaces: `IVideoCompressorStrategy`, `CompressionResult`, `CompressionMethod`, `CompressionOptions`. |
-| **Dotto.Ffmpeg** | `FfmpegService` (ffmpeg process), `Vp9CompressionStrategy`, `Av1CompressionStrategy` (stub), `FfmpegTempCleanupService`. |
+| **Dotto.Ffmpeg** | `WorkerCompressionStrategy` (delegates to the media worker); no in-process ffmpeg. |
+| **Dotto.MediaWorker** | `MediaWorkerClient`, settings and DTOs for the private worker API. Bot-side only; the Python worker lives in `media-worker/`. |
 | **Dotto.Tests** | NUnit + NSubstitute + Shouldly + Testcontainers (PostgreSQL). |
 
 ### Bootstrap Sequence (`Startup.cs`)
 
 1. `AddDatabase()` — Npgsql DbContext (skipped if connection string null)
 2. `AddFileUploader()` — S3 client (skipped if `Minio.BaseUrl` null)
-3. `AddDownloader()` — Ytdl (always) + Cobalt (only if `Downloader.Cobalt.BaseUrl` set)
-4. `AddSingleton<IDateTimeProvider, DateTimeProvider>()` + `AddApplication()` — factories, HybridCache, services
-5. `AddDiscordIntegration()` — `AutoDownloadSettings` options, command handlers, event processors
-6. `AddHostedService<ChannelFlagPoller>()` — refreshes flag cache every 5 minutes
-7. `Build()` → `MigrateDatabase()` → `InitializeS3Uploader()` (fire-and-forget) → `AddModules()` → `RunAsync()`
+3. `AddMediaWorker()` — validated `MediaWorker:BaseUrl` and the client (required)
+4. `AddDownloader()` — Ytdl (via worker) + Cobalt (only if `Downloader.Cobalt.BaseUrl` set); `AddFfmpeg()` — worker-backed compression strategies
+5. `AddSingleton<IDateTimeProvider, DateTimeProvider>()` + `AddApplication()` — factories, HybridCache, services
+6. `AddDiscordIntegration()` — `AutoDownloadSettings` options, command handlers, event processors
+7. `AddHostedService<ChannelFlagPoller>()` — refreshes flag cache every 5 minutes
+8. `Build()` → `MigrateDatabase()` → `InitializeS3Uploader()` (fire-and-forget) → `AddModules()` → `RunAsync()`
 
 ### DI Patterns
 
 - **Keyed services**: Downloaders by `DownloaderType` via `AddKeyedSingleton`; compression strategies by `CompressionMethod` via `AddKeyedScoped`
 - **Options**: `AddOptions<T>().BindConfiguration().ValidateDataAnnotations().ValidateOnStart()`
 - **Scoped**: command handlers (transient), event processors, `ChannelFlagsService`, compression strategies
-- **Singleton**: `DateTimeProvider`, `UrlCorrector`, `MediaProcessingService`, `FfmpegService`, downloader settings, resolved options values
+- **Singleton**: `DateTimeProvider`, `UrlCorrector`, `MediaProcessingService`, `MediaWorkerClient`, downloader settings, resolved options values
 
 ## Commands
 
