@@ -28,104 +28,113 @@ internal class DownloadCommandHandler(DottoDbContext dbContext,
             ? uploadService.MaxFileSizeBytes
             : discordUploadLimit;
 
-        var response = new DownloadMediaResult<T>
-        {
-            Message = new T(),
-            SourceUrl = uri,
-        };
-
         var result = await mediaDownloader.DownloadMediaFromUrl(uri, new DownloadOptions
         {
             MaxFilesize = uploadLimit,
             AudioOnly = audioOnly
         }, ct);
 
-        var isNonFatal = result.IsSuccess;
-        
-        foreach (var downloadError in result.Errors)
+        var response = new DownloadMediaResult<T>
         {
-            response.Message.AddEmbeds([
-                new EmbedProperties
-                {
-                    Color = isNonFatal ? DiscordColors.Warning : DiscordColors.Error,
-                    Title = downloadError.Message,
-                    Description = downloadError.Details
-                }
-            ]);
-        }
+            Message = new T(),
+            SourceUrl = uri,
+            Media = result.Media,
+        };
 
-        if (!result.IsSuccess)
+        try
         {
-            if (response.Message.Embeds.IsNullOrEmpty())
-                response.Message.WithContent("No (eligible) videos found or all downloaders failed");
-            
-            return response;
-        }
-        
-        var messageLines = new StringBuilder();
-        
-        foreach (var media in result.Media.OrderBy(v => v.Number))
-        {
-            var extension = media.GetExtension();
-            var videoName = media.GetFileName();
+            var isNonFatal = result.IsSuccess;
 
-            if (media.FileSize > discordUploadLimit && uploadService != null)
+            foreach (var downloadError in result.Errors)
             {
-                // we can't fit the video in the discord upload limits; upload externally, if possible
-                var uploadedUrl = await uploadService.UploadFile(media.Video, media.FileSize ?? discordUploadLimit, null, $"video/{extension}", ct);
-                
-                response.ExternalVideos.Add(uploadedUrl);
-                videoName = Format.Link(Regex.Replace(videoName, @"https?://", ""), // if the hyperlink text contains http:// or https://, discord refuses to process it
-                    uploadedUrl.ToString());
-
-                // hack: if the message already contains embeds, discord seems to not embed external links' media
-                // so if we have any embeds in the message, we turn them into regular message lines.
-                var embeds = response.Message.Embeds ?? Array.Empty<EmbedProperties>();
-                
-                foreach (var embedProperties in embeds)
-                {
-                    var title = embedProperties.Title;
-                    var content = embedProperties.Description;
-
-                    if (content.IsNullOrWhitespace())
-                        content = title;
-                    else if (!title.IsNullOrWhitespace())
-                        content = $"{title}: {content}";
-
-                    messageLines.AppendLine($"-# {content}");
-                }
-
-                response.Message.WithEmbeds(Array.Empty<EmbedProperties>());
-            }
-            else
-            {
-                var attachment = new AttachmentProperties(videoName.SanitizeHttpHeaderValue(), media.Video);
-                response.AttachedVideos.Add(attachment);
+                response.Message.AddEmbeds([
+                    new EmbedProperties
+                    {
+                        Color = isNonFatal ? DiscordColors.Warning : DiscordColors.Error,
+                        Title = downloadError.Message,
+                        Description = downloadError.Details
+                    }
+                ]);
             }
 
-            var mediaInfo = new StringBuilder($"-# {videoName}");
-            mediaInfo.Append($" | {StringUtils.HumanReadableSize(media.Video.Length)}");
+            if (!result.IsSuccess)
+            {
+                if (response.Message.Embeds.IsNullOrEmpty())
+                    response.Message.WithContent("No (eligible) videos found or all downloaders failed");
 
-            if (media.GetResolution() is { } resolution)
-                mediaInfo.Append($" | {resolution}");
+                return response;
+            }
 
-            if (media.GetCodec() is { } codec)
-                mediaInfo.Append($" | {Format.Escape(StringUtils.VideoCodecToFriendlyName(codec))}");
+            var messageLines = new StringBuilder();
 
-            messageLines.AppendLine(mediaInfo.ToString());
-        }
+            foreach (var media in result.Media.OrderBy(v => v.Number))
+            {
+                var extension = media.GetExtension();
+                var videoName = media.GetFileName();
 
-        response.Message.WithAllowedMentions(new()
+                if (media.FileSize > discordUploadLimit && uploadService != null)
+                {
+                    // we can't fit the video in the discord upload limits; upload externally, if possible
+                    var uploadedUrl = await uploadService.UploadFile(media.Video, media.FileSize ?? discordUploadLimit, null, $"video/{extension}", ct);
+
+                    response.ExternalVideos.Add(uploadedUrl);
+                    videoName = Format.Link(Regex.Replace(videoName, @"https?://", ""), // if the hyperlink text contains http:// or https://, discord refuses to process it
+                        uploadedUrl.ToString());
+
+                    // hack: if the message already contains embeds, discord seems to not embed external links' media
+                    // so if we have any embeds in the message, we turn them into regular message lines.
+                    var embeds = response.Message.Embeds ?? Array.Empty<EmbedProperties>();
+
+                    foreach (var embedProperties in embeds)
+                    {
+                        var title = embedProperties.Title;
+                        var content = embedProperties.Description;
+
+                        if (content.IsNullOrWhitespace())
+                            content = title;
+                        else if (!title.IsNullOrWhitespace())
+                            content = $"{title}: {content}";
+
+                        messageLines.AppendLine($"-# {content}");
+                    }
+
+                    response.Message.WithEmbeds(Array.Empty<EmbedProperties>());
+                }
+                else
+                {
+                    var attachment = new AttachmentProperties(videoName.SanitizeHttpHeaderValue(), media.Video);
+                    response.AttachedVideos.Add(attachment);
+                }
+
+                var mediaInfo = new StringBuilder($"-# {videoName}");
+                mediaInfo.Append($" | {StringUtils.HumanReadableSize(media.Video.Length)}");
+
+                if (media.GetResolution() is { } resolution)
+                    mediaInfo.Append($" | {resolution}");
+
+                if (media.GetCodec() is { } codec)
+                    mediaInfo.Append($" | {Format.Escape(StringUtils.VideoCodecToFriendlyName(codec))}");
+
+                messageLines.AppendLine(mediaInfo.ToString());
+            }
+
+            response.Message.WithAllowedMentions(new()
             {
                 Everyone = false,
                 ReplyMention = true,
                 AllowedUsers = []
             });
-        
-        response.Message.AddAttachments(response.AttachedVideos);
-        response.Message.WithContent(messageLines.ToString().TrimEnd());
-        
-        return response;
+
+            response.Message.AddAttachments(response.AttachedVideos);
+            response.Message.WithContent(messageLines.ToString().TrimEnd());
+
+            return response;
+        }
+        catch
+        {
+            await response.DisposeAsync();
+            throw;
+        }
     }
 
     public static long GetMaxDiscordFileSize(Guild? guild, User? user = null)
@@ -154,7 +163,7 @@ internal class DownloadCommandHandler(DottoDbContext dbContext,
             .Select(e => new DownloadedMediaRecord
             {
                 Id = default,
-                
+
                 ChannelId = newMessage.ChannelId,
                 MessageId = newMessage.Id,
                 DownloadedFrom = downloadMedia.SourceUrl.ToString(),
@@ -167,7 +176,7 @@ internal class DownloadCommandHandler(DottoDbContext dbContext,
             .Select(e => new DownloadedMediaRecord
             {
                 Id = default,
-                
+
                 ChannelId = newMessage.ChannelId,
                 MessageId = newMessage.Id,
                 DownloadedFrom = downloadMedia.SourceUrl.ToString(),
@@ -179,9 +188,9 @@ internal class DownloadCommandHandler(DottoDbContext dbContext,
         var both = attachmentMedia
             .UnionBy(externalMedia, r => r.MediaUrl)
             .ToList();
-        
+
         if (both.IsEmpty()) return;
-        
+
         dbContext.DownloadedMedia.AddRange(both);
         await dbContext.SaveChangesAsync();
     }

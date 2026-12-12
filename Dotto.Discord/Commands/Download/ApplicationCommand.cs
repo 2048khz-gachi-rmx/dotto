@@ -34,7 +34,7 @@ public class ApplicationCommand(IServiceProvider serviceProvider) : ApplicationC
 
         await RespondAsync(InteractionCallback.DeferredMessage(flags));
 
-        var dlResponse = await hydrateTask;
+        await using var dlResponse = await hydrateTask;
         var newMessage = await FollowupAsync(dlResponse.Message);
 
         await _downloadHandler.LogDownloadedMedia(newMessage, dlResponse, Context.User.Id);

@@ -31,14 +31,44 @@ curl -O https://raw.githubusercontent.com/2048khz-gachi-rmx/dotto/master/.env.ex
 cp .env.example .env
 ```
 
-2. Edit the `.env` file: put your Discord token and change the PostgreSQL password.
-   Everything else in the file is optional.
+2. Edit the `.env` file: put your Discord token and change the PostgreSQL password. The
+   remaining values are optional.
 
 3. `docker compose up -d`
 
-This starts the bot and Postgres, and nothing else. The optional features below
-are enabled through `.env`; only the AI sandbox also needs extra compose
-services.
+This starts the bot, Postgres, the media worker, and its always-on egress
+firewall, and nothing else. The optional features below are enabled through
+`.env`; only the AI sandbox also needs extra compose services.
+
+### Media worker
+
+All media extraction and transcoding runs in a separate container, so the bot process never
+spawns yt-dlp or ffmpeg. `docker-compose.yml` wires the bot to it over a private `media`
+bridge (`br-media`, subnet `${MEDIA_SUBNET:-10.214.0.0/24}`); the worker is not attached to
+the Postgres or Docker-socket networks.
+
+Requirements:
+
+- Optional: `./dotto_resources` is mounted read-write at `/app/resources` in the worker, which
+  reads `ytdlp-cookies.txt` from it.
+- `br-media` is guarded by the always-on `media-firewall` service (part of the default
+  stack), which blocks private, loopback, link-local and metadata destinations. If you run the
+  firewall outside compose instead, include both bridges:
+  `SANDBOX_BRIDGES="br-sandbox br-media"`.
+
+Worker tuning (defaults shown):
+
+```env
+# MEDIA_MAX_CONCURRENT_PROCESSES=3
+# MEDIA_MAX_CONCURRENT_REQUESTS=64
+# MEDIA_JOB_TTL_SECONDS=600
+# MEDIA_COMPRESS_TIMEOUT_SECONDS=900
+# MEDIA_SUBNET=10.214.0.0/24
+```
+
+If the worker is unreachable, download and compression commands fail with a
+service-unavailable error; there is no local fallback. See `media-worker/README.md` for the
+HTTP API, environment variables, and containment checks.
 
 ### Optional: S3 overflow storage
 
@@ -92,7 +122,9 @@ answers; tool calls fail with a clear "sandbox failed to start" message.
 
 The sandbox gives the assistant shell, download and ffmpeg tools that run in
 short-lived containers. It is an optional feature that adds compose services:
-a filtered Docker socket proxy, a one-shot sandbox image pre-pull, and an egress firewall.
+a filtered Docker socket proxy, a one-shot sandbox image pre-pull, and a
+sandbox-bridge egress firewall (the media worker's firewall is already part of
+the default stack).
 
 ```sh
 docker compose --profile sandbox up -d
@@ -160,7 +192,10 @@ dotnet user-secrets set "Minio:Region" "YOUR_S3_REGION"
 dotnet user-secrets set "Minio:AccessKey" "YOUR_ACCESS_KEY"
 dotnet user-secrets set "Minio:SecretKey" "YOUR_SECRET_KEY"
 
-# Optionally, set up Cobalt credentials to use for certain URLs (currently: only instagram)
+# Required: media worker (all yt-dlp and ffmpeg execution happens there)
+dotnet user-secrets set "MediaWorker:BaseUrl" "http://localhost:8080"
+
+# Optional, set up Cobalt credentials to use for certain URLs (currently: only instagram)
 dotnet user-secrets set "Downloader:Cobalt:BaseUrl" "YOUR_COBALT_URL"
 dotnet user-secrets set "Downloader:Cobalt:ApiKey" "YOUR_COBALT_KEY"
 

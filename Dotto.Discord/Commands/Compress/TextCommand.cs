@@ -30,6 +30,7 @@ public class TextCommand(IServiceProvider serviceProvider, RestClient client) : 
         try
         {
             var msg = await _compressHandler.CreateMessage<ReplyMessageProperties>(videos, method, false);
+            await using var _ = msg;
             var replyTask = ReplyAsync(msg.Message);
 
             var newMessage = await replyTask;

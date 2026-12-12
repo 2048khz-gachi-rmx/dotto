@@ -18,6 +18,7 @@ internal class MessageDownloadExecutor(DownloadCommandHandler downloadHandler, R
         {
             var uploadLimit = DownloadCommandHandler.GetMaxDiscordFileSize(message.Guild);
             var msg = await downloadHandler.CreateMessage<ReplyMessageProperties>(uri, false, uploadLimit);
+            await using var _ = msg;
 
             if (!msg.HasAnyMedia)
                 return;
