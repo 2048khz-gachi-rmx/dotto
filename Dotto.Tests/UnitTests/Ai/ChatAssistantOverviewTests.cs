@@ -5,6 +5,7 @@ using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Mcp;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
@@ -56,6 +57,36 @@ public class ChatAssistantOverviewTests
     }
 
     [Test]
+    public async Task Invoke_AdvertisesMcpToolsAndTellsThePromptTheyAreAttached()
+    {
+        var context = CreateContext();
+        var prompt = new CapturingPrompt();
+        var client = new CapturingClient();
+
+        var tool = new AgentTool(AIFunctionFactory.Create((string value) => value, "mcp__server__tool"));
+        var protocolTool = McpTestTools.Tool("tool");
+        var connection = McpTestTools.Connection("server", true, protocolTool);
+        var lease = new McpToolLease(
+            [tool], [], [connection], NullLogger.Instance);
+        var mcp = Substitute.For<IMcpToolProvider>();
+        mcp.ResolveAsync(Arg.Any<AiSettings>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(lease));
+
+        var assistant = CreateAssistant(client, prompt, mcp);
+        await assistant.Invoke(context, CancellationToken.None);
+
+        var renderContext = prompt.Context.ShouldBeAssignableTo<IDictionary<string, object>>();
+        renderContext["McpToolsEnabled"].ShouldBe(true);
+        renderContext["McpServerCount"].ShouldBe(1);
+
+        client.Tools.ShouldNotBeNull();
+        client.Tools!.OfType<AIFunction>().Any(function => function.Name == "mcp__server__tool")
+            .ShouldBeTrue();
+
+        await connection.Client.Received(1).DisposeAsync();
+    }
+
+    [Test]
     public async Task Invoke_WhenTheProviderThrows_RecordsTheFailureAndKeepsIt()
     {
         var context = CreateContext();
@@ -87,7 +118,7 @@ public class ChatAssistantOverviewTests
     }
 
     [Test]
-    public async Task Invoke_FailureBeforeTheAssistant_LeavesNoOverview()
+    public async Task Invoke_PromptFailure_RecordsTheFailure()
     {
         var context = CreateContext();
         var assistant = CreateAssistant(new ScriptedClient("unused"), new ThrowingPrompt("prompt broke"));
@@ -96,7 +127,9 @@ public class ChatAssistantOverviewTests
             () => assistant.Invoke(context, CancellationToken.None));
 
         thrown.Message.ShouldBe("prompt broke");
-        context.Overview.ShouldBeNull();
+        var overview = context.Overview.ShouldNotBeNull();
+        overview.Outcome.ShouldBe(SessionOverviewOutcome.Failed);
+        overview.Error.ShouldNotBeNull().ShouldContain("InvalidOperationException");
     }
 
     private static ChatAssistantContext CreateContext() => new()
@@ -110,7 +143,8 @@ public class ChatAssistantOverviewTests
 
     private static ChatAssistant CreateAssistant(
         IChatClient client,
-        IPromptProvider? prompt = null)
+        IPromptProvider? prompt = null,
+        IMcpToolProvider? mcp = null)
     {
         var configuration = new StubInteractionConfiguration().With(Settings);
         configuration.SetScope(new InteractionScope(null, 7, 42));
@@ -133,6 +167,13 @@ public class ChatAssistantOverviewTests
 
         prompt ??= PromptReturning("You are a test assistant.");
 
+        if (mcp == null)
+        {
+            mcp = Substitute.For<IMcpToolProvider>();
+            mcp.ResolveAsync(Arg.Any<AiSettings>(), Arg.Any<ulong>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(McpToolLease.Empty));
+        }
+
         return new ChatAssistant(
             new ContextAccessor(),
             configuration,
@@ -142,6 +183,7 @@ public class ChatAssistantOverviewTests
             sandbox,
             factory,
             store,
+            mcp,
             new SteeringRegistry());
     }
 
@@ -205,5 +247,41 @@ public class ChatAssistantOverviewTests
         public void Dispose()
         {
         }
+    }
+
+    private sealed class CapturingPrompt : IPromptProvider
+    {
+        public object? Context { get; private set; }
+
+        public Task<string?> RenderAsync(string key, object context, CancellationToken cancellationToken = default)
+        {
+            Context = context;
+            return Task.FromResult<string?>("You are a test assistant.");
+        }
+    }
+
+    private sealed class CapturingClient : IChatClient
+    {
+        public IList<AITool>? Tools { get; private set; }
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            CancellationToken cancellationToken = default)
+        {
+            Tools = options?.Tools;
+            return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            Tools = options?.Tools;
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "ok");
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 }

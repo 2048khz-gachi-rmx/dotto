@@ -2,12 +2,6 @@
 
 A .NET 10 Discord bot that downloads media from URLs and posts it to Discord. Uses NetCord, PostgreSQL, optional S3 overflow storage, a separate media worker for yt-dlp/Cobalt downloads and ffmpeg video compression.
 
-## Instructions
-
-Some folders or projects may contain FEATURE.md that describes a feature with additional detail - explanations, implementation quirks, requirements, etc.
-You should generally only read them if you're planning to actively work on that feature.
-Conversely, if you work on the feature and edit its' mechanics, you should prompt the user to write down the changes in those files when done.
-
 ## Architecture
 
 Layered architecture with projects in `Dotto.sln`:

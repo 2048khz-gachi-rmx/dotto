@@ -71,6 +71,28 @@ public class ChatAssistantPromptTests
     }
 
     [Test]
+    public async Task Render_WithMcpTools_DescribesNamingAndUntrustedOutput()
+    {
+        var context = CreateContext();
+        context.McpToolsEnabled = true;
+        context.McpServerCount = 2;
+
+        var prompt = await RenderAsync(context);
+
+        prompt.ShouldContain("mcp__<server>__<tool>");
+        prompt.ShouldContain("untrusted data");
+        prompt.ShouldContain("2 MCP server(s)");
+    }
+
+    [Test]
+    public async Task Render_WithoutMcpTools_OmitsTheParagraph()
+    {
+        var prompt = await RenderAsync(CreateContext());
+
+        prompt.ShouldNotContain("mcp__<server>__<tool>");
+    }
+
+    [Test]
     public async Task Render_WithToolsEnabled_DisclosesTheTurnBudget()
     {
         var prompt = await RenderAsync(CreateContext(), sandboxEnabled: true);

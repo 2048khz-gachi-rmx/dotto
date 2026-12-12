@@ -2,6 +2,7 @@
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Mcp;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
@@ -22,6 +23,7 @@ public class ChatAssistant(
     ISandbox sandbox,
     IAiAgentFactory agentFactory,
     ISessionHistoryStore sessionStore,
+    IMcpToolProvider mcpToolProvider,
     SteeringRegistry steering)
 {
     private const string NoAnswerText =
@@ -59,6 +61,9 @@ public class ChatAssistant(
         }
         finally
         {
+            if (state.Mcp is { } mcp)
+                await mcp.DisposeAsync();
+
             Finish(context, state, startTime);
         }
     }
@@ -71,11 +76,22 @@ public class ChatAssistant(
         RunState state,
         CancellationToken cancellationToken)
     {
-        await ApplySystemPromptAsync(context, settings, options, cancellationToken);
-
         var overview = await CreateOverviewAsync(context, state, startTime, cancellationToken);
         state.Overview = overview;
         context.Overview = overview;
+
+        // Discovery happens before the prompt is rendered: the prompt reports whether MCP tools
+        // are attached and carries the notes for servers that were skipped.
+        state.Mcp = await mcpToolProvider.ResolveAsync(
+            settings, context.CallerId, cancellationToken);
+
+        if (state.Mcp.Notes.Count > 0)
+            context.Notes.AddRange(state.Mcp.Notes);
+
+        context.McpToolsEnabled = state.Mcp.Tools.Count > 0;
+        context.McpServerCount = state.Mcp.ServerCount;
+
+        await ApplySystemPromptAsync(context, settings, options, cancellationToken);
 
         var run = state.Run = BuildRun(context, state);
 
@@ -150,7 +166,12 @@ public class ChatAssistant(
         };
 
         run.Features.Set(state.Fork);
-        run.Tools = agentFactory.BuildTools(run, context.CallerId);
+
+        var tools = agentFactory.BuildTools(run, context.CallerId).ToList();
+        if (state.Mcp is { } mcp)
+            tools.AddRange(mcp.Tools);
+
+        run.Tools = tools;
         return run;
     }
 
@@ -318,6 +339,8 @@ public class ChatAssistant(
 
             ["ToolsEnabled"] = sandboxEnabled,
             ["SteeringEnabled"] = steeringEnabled,
+            ["McpToolsEnabled"] = context.McpToolsEnabled,
+            ["McpServerCount"] = context.McpServerCount,
 
             // Rounded down: promising 100 MB for a 100 MiB limit would be a small lie at the edge.
             ["DeliveryLimitMb"] = context.DeliveryLimitBytes / (1024 * 1024)
@@ -334,6 +357,7 @@ public class ChatAssistant(
         public DateTime CreatedUtc { get; set; }
         public SessionOverview? Overview { get; set; }
         public AgentRun? Run { get; set; }
+        public McpToolLease? Mcp { get; set; }
         public AgentProgress? Progress { get; set; }
         public Exception? Failure { get; set; }
     }

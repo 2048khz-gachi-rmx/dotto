@@ -1,5 +1,6 @@
 ﻿using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Mcp;
 using Dotto.Ai.Settings;
 using Dotto.Application.Configuration;
 using Dotto.Common;
@@ -78,6 +79,16 @@ public class TextCommand(
                     messageHistory,
                     progress: progress);
             }
+        }
+        catch (McpPromptBudgetExceededException budget)
+        {
+            await placeholder.ModifyAsync(options => options.Content = budget.PublicMessage);
+            return;
+        }
+        catch (McpDiscoveryLimitExceededException limit)
+        {
+            await placeholder.ModifyAsync(options => options.Content = limit.PublicMessage);
+            return;
         }
         catch
         {
