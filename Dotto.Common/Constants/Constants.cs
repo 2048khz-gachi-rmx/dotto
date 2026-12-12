@@ -25,8 +25,6 @@ public static class Constants
 
     public static class Compression
     {
-        public const string TempDirName = "dotto_ffmpeg";
-
         public static class Regexes
         {
             public static readonly Regex DiscordCdn = new(

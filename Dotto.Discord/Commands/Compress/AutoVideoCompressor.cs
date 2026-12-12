@@ -74,8 +74,9 @@ public class AutoVideoCompressor(
         try
         {
             var result = await _compressHandler.CreateMessage<ReplyMessageProperties>(videosToProcess, _defaultMethod, true);
+            await using var _ = result;
 
-            if (result.HasAnyMedia)
+            if (result.HasAnyMedia || result.Results.Any(compressed => !compressed.Success))
             {   
                 var byAuthorString = $"-# by <@{message.Author.Id}>";
 

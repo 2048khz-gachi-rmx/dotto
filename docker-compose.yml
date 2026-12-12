@@ -1,6 +1,7 @@
 ﻿# Deployment compose.
 #
-# Bot + Postgres (all features except the AI sandbox):
+# Bot + Postgres + media worker + media egress firewall (all features except
+# the AI sandbox):
 #   docker compose up -d
 #
 # Also start the AI sandbox plumbing (filtered Docker socket, sandbox image
@@ -32,12 +33,13 @@ services:
       sandbox-firewall:
         condition: service_healthy
         required: false
+      media-worker:
+        condition: service_healthy
     networks:
       - dotto
       - docker_socket
+      - media
     volumes:
-      # yt-dlp refreshes cookies, so this is read-write.
-      - ./dotto_resources:/app/resources
       # Same host path on both sides: the daemon resolves bind sources host-side.
       - /var/lib/dotto-sandbox:/var/lib/dotto-sandbox
       - /var/lib/dotto-sandbox-ipc:/var/lib/dotto-sandbox-ipc
@@ -45,8 +47,8 @@ services:
       # Bot__InstanceName: "dotto"        # multiple bots sharing a database
       # Bot__OwnerIds__0: "YOUR_USER_ID"  # defaults to the application owner
       ConnectionString: "User ID=${POSTGRES_USER}; Password=${POSTGRES_PASSWORD}; Host=postgres; Port=5999; Database=dotto"
-      # Optional; see ./dotto_resources above.
-      Downloader__CookieFile: "/app/resources/ytdlp-cookies.txt"
+      # All media process execution happens in the worker.
+      MediaWorker__BaseUrl: "http://media-worker:8080"
       # All Docker API calls go through the filtered socket proxy (sandbox profile).
       # Unused when the AI sandbox is disabled.
       DOCKER_HOST: "tcp://socket-protector:2375"
@@ -86,6 +88,9 @@ services:
       - no-new-privileges:true
     environment:
       SANDBOX_BRIDGE: "br-sandbox"
+      # Media egress is guarded by the always-on media-firewall service below;
+      # keeping the profiles disjoint avoids two sidecars fighting over br-media.
+      SANDBOX_BRIDGES: "br-sandbox"
     restart: unless-stopped
 
   # Filters Docker API calls to the sandbox lifecycle endpoints.
@@ -105,6 +110,62 @@ services:
     networks:
       - docker_socket
     mem_limit: 32mb
+    restart: unless-stopped
+
+  # Applies internet-only egress rules to the media bridge. Always on because
+  # media-worker is a default service: SSRF containment must not depend on the
+  # optional sandbox profile. media-worker waits for this healthcheck.
+  media-firewall:
+    container_name: dotto_media_firewall
+    image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:${IMAGE_TAG:-latest}
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      SANDBOX_BRIDGES: "br-media"
+    restart: unless-stopped
+
+  # Runs all yt-dlp / ffmpeg work. It has no Docker socket, no bot secrets and
+  # no route to the backend network: only the bot can reach it on `media`, and
+  # its egress is filtered to public internet destinations.
+  media-worker:
+    container_name: dotto_media_worker
+    image: "ghcr.io/2048khz-gachi-rmx/dotto-media-worker:${IMAGE_TAG:-latest}"
+    depends_on:
+      media-firewall:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    tmpfs:
+      # /work pages count against mem_limit; keep mem_limit above the tmpfs size.
+      - /work:size=2g,mode=1777
+      - /tmp:size=256m,mode=1777
+    mem_limit: 3g
+    pids_limit: 256
+    volumes:
+      # yt-dlp refreshes cookies, so this is read-write.
+      - ./dotto_resources:/app/resources
+    environment:
+      MEDIA_WORK_ROOT: "/work"
+      MEDIA_COOKIES_FILE: "/app/resources/ytdlp-cookies.txt"
+      MEDIA_MAX_CONCURRENT_PROCESSES: "${MEDIA_MAX_CONCURRENT_PROCESSES:-3}"
+      MEDIA_MAX_CONCURRENT_REQUESTS: "${MEDIA_MAX_CONCURRENT_REQUESTS:-64}"
+      MEDIA_COMPRESS_QUEUE_WAIT_SECONDS: "${MEDIA_COMPRESS_QUEUE_WAIT_SECONDS:-60}"
+      MEDIA_JOB_TTL_SECONDS: "${MEDIA_JOB_TTL_SECONDS:-600}"
+    networks:
+      - media
     restart: unless-stopped
 
   postgres:
@@ -134,6 +195,17 @@ networks:
   dotto:
   docker_socket:
     internal: true
+  # Bot + worker only. ICC stays enabled because the bot must reach the worker
+  # API; the worker is not on `dotto` or `docker_socket`.
+  media:
+    name: media
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-media
+    enable_ipv6: false
+    ipam:
+      config:
+        - subnet: ${MEDIA_SUBNET:-10.214.0.0/24}
   # Pinned bridge/subnet; ICC off and the bot is not a member (it uses sockets).
   # ICC is creation-time: recreate the network after changing driver_opts.
   sandbox:

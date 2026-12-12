@@ -10,6 +10,7 @@ docker compose up -d
 ```
 
 - **postgres** — listens on `localhost:5999`
+- **media-worker** — builds `dotto-media-worker:latest`, listens on `localhost:8080`
 - **sandbox-image** — builds `dotto-sandbox:latest` locally and exits
 
 ## Running the bot
@@ -23,6 +24,12 @@ DOCKER_HOST=unix:///run/user/1000/podman/podman.sock dotnet run --project Dotto.
 ```
 
 With Docker Desktop (Linux containers), `DOCKER_HOST` is usually auto-configured.
+
+Configure the bot's worker client with user secrets (see the top-level `README.md`):
+
+```bash
+dotnet user-secrets set "MediaWorker:BaseUrl" "http://localhost:8080"
+```
 
 ## Sandbox in development
 

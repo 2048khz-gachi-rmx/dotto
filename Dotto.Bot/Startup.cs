@@ -12,6 +12,7 @@ using Dotto.Ffmpeg;
 using Dotto.Infrastructure.Database;
 using Dotto.Infrastructure.Downloader;
 using Dotto.Infrastructure.FileUpload;
+using Dotto.MediaWorker;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -33,6 +34,7 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Services
     .AddDatabase(builder.Configuration.GetRequiredSection("ConnectionString").Value)
     .AddFileUploader()
+    .AddMediaWorker()
     .AddDownloader(builder.Configuration.GetSection("Downloader").Bind)
     .AddFfmpeg();
 

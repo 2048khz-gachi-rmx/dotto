@@ -39,6 +39,7 @@
     <ProjectReference Include="..\Dotto.Database\Dotto.Database.csproj" />
     <ProjectReference Include="..\Dotto.Downloader\Dotto.Downloader.csproj" />
     <ProjectReference Include="..\Dotto.FileUpload\Dotto.FileUpload.csproj" />
+    <ProjectReference Include="..\Dotto.MediaWorker\Dotto.MediaWorker.csproj" />
   </ItemGroup>
 
 </Project>

@@ -30,6 +30,7 @@ public class ApplicationCommand(IServiceProvider serviceProvider,
         await RespondAsync(InteractionCallback.DeferredMessage());
 
         var response = await hydrateTask;
+        await using var _ = response;
         await FollowupAsync(response.Message);
     }
     
@@ -65,8 +66,9 @@ public class ApplicationCommand(IServiceProvider serviceProvider,
         await RespondAsync(InteractionCallback.DeferredMessage(flags));
         
         var result = await hydrateTask;
+        await using var _ = result;
 
-        var newMessage = result.HasAnyMedia
+        var newMessage = result.Results.Count > 0
             ? result.Message.WithAllowedMentions(AllowedMentionsProperties.None)
             : new InteractionMessageProperties().WithContent("-# no media found...");
         

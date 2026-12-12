@@ -30,6 +30,7 @@ public class YtdlFormatPickerTests : TestFixtureBase
         result.VideoFormat.ShouldNotBeNull();
         result.AudioFormat.ShouldBeNull();
         result.FormatString.ShouldBe("test_id");
+        result.MergeOutputFormat.ShouldBeNull(); // nothing to merge, yt-dlp's container choice stands
     }
         
     [Test]
@@ -609,6 +610,108 @@ public class YtdlFormatPickerTests : TestFixtureBase
         result.ShouldNotBeNull();
         result.VideoFormat?.FormatId.ShouldBe("399");
         result.AudioFormat?.FormatId.ShouldBe("251");
+    }
+
+    // Regression for https://youtu.be/stWwlvXbw1M: no vp9/av1 above 360p, so the picker takes the 1080p avc1
+    // track plus the (1.2x-favoured) opus track. yt-dlp's own codec table has no opus-in-mp4 entry, so that
+    // pair silently landed in an MKV; the picker now pins mp4, which ffmpeg muxes with -c copy just fine.
+    [Test]
+    public void PickFormat_ShouldPinMp4ForMp4VideoWithOpusAudio()
+    {
+        // Arrange
+        var metadata = new DownloadedMediaMetadata
+        {
+            Formats =
+            [
+                new()
+                {
+                    FormatId = "137", VideoCodec = "avc1.640028", AudioCodec = "none", Extension = "mp4",
+                    VideoExtension = "mp4", AudioExtension = "none", Width = 1920, Height = 1080, FileSize = 7_343_658
+                },
+                new()
+                {
+                    FormatId = "140", VideoCodec = "none", AudioCodec = "mp4a.40.2", Extension = "m4a",
+                    VideoExtension = "none", AudioExtension = "m4a", FileSize = 313_727, AudioBitrate = 129.759
+                },
+                new()
+                {
+                    FormatId = "251", VideoCodec = "none", AudioCodec = "opus", Extension = "webm",
+                    VideoExtension = "none", AudioExtension = "webm", FileSize = 305_084, AudioBitrate = 126.322
+                }
+            ]
+        };
+        var options = new DownloadOptions { MaxFilesize = 10 * 1024 * 1024 };
+
+        // Act
+        var result = _picker.PickFormat(metadata, options);
+
+        // Assert
+        result.ShouldNotBeNull();
+        result.VideoFormat?.FormatId.ShouldBe("137");
+        result.AudioFormat?.FormatId.ShouldBe("251");
+        result.MergeOutputFormat.ShouldBe("mp4");
+    }
+
+    [Test]
+    public void PickFormat_ShouldPinWebmForWebmVideoWithOpusAudio()
+    {
+        // Arrange
+        var metadata = new DownloadedMediaMetadata
+        {
+            Formats =
+            [
+                new()
+                {
+                    FormatId = "243", VideoCodec = "vp9", AudioCodec = "none", Extension = "webm",
+                    VideoExtension = "webm", AudioExtension = "none", Width = 640, Height = 360, FileSize = 808_798
+                },
+                new()
+                {
+                    FormatId = "251", VideoCodec = "none", AudioCodec = "opus", Extension = "webm",
+                    VideoExtension = "none", AudioExtension = "webm", FileSize = 305_084, AudioBitrate = 126.322
+                }
+            ]
+        };
+        var options = new DownloadOptions { MaxFilesize = 10 * 1024 * 1024 };
+
+        // Act
+        var result = _picker.PickFormat(metadata, options);
+
+        // Assert
+        result.ShouldNotBeNull();
+        result.MergeOutputFormat.ShouldBe("webm");
+    }
+
+    // A container the picker can't vouch for must be left to yt-dlp (which falls back to MKV), never guessed.
+    [Test]
+    public void PickFormat_ShouldLeaveTheContainerToYtdlpForUnknownAudioCodecs()
+    {
+        // Arrange
+        var metadata = new DownloadedMediaMetadata
+        {
+            Formats =
+            [
+                new()
+                {
+                    FormatId = "137", VideoCodec = "avc1.640028", AudioCodec = "none", Extension = "mp4",
+                    VideoExtension = "mp4", AudioExtension = "none", Width = 1920, Height = 1080, FileSize = 7_343_658
+                },
+                new()
+                {
+                    FormatId = "999", VideoCodec = "none", AudioCodec = "flac", Extension = "mp4",
+                    VideoExtension = "none", AudioExtension = "mp4", FileSize = 313_727, AudioBitrate = 129.759
+                }
+            ]
+        };
+        var options = new DownloadOptions { MaxFilesize = 10 * 1024 * 1024 };
+
+        // Act
+        var result = _picker.PickFormat(metadata, options);
+
+        // Assert
+        result.ShouldNotBeNull();
+        result.AudioFormat?.FormatId.ShouldBe("999");
+        result.MergeOutputFormat.ShouldBeNull();
     }
 
     // The pair should stay near the ideal video/audio split (80/20). Real candidates never total the same size,

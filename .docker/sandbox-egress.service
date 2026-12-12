@@ -8,6 +8,7 @@ Requires=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+Environment=SANDBOX_BRIDGES=br-sandbox br-media
 # Adjust this path to the checkout that contains .docker/sandbox-egress.sh.
 ExecStart=/srv/code/dotto/.docker/sandbox-egress.sh --apply
 ExecStop=/srv/code/dotto/.docker/sandbox-egress.sh --remove

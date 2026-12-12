@@ -116,7 +116,8 @@ internal class YtdlFormatPicker
         {
             VideoFormat = fmt.videoFormat,
             AudioFormat = fmt.audioFormat,
-            FormatString = fmtString
+            FormatString = fmtString,
+            MergeOutputFormat = GetMergeOutputFormat(fmt.videoFormat, fmt.audioFormat)
         };
     }
         
@@ -255,6 +256,11 @@ internal class YtdlFormatPicker
         public required FormatData? VideoFormat { get; init; }
         public required FormatData? AudioFormat { get; init; }
         public required string FormatString { get; init; }
+
+        /// <summary>
+        /// Container the two tracks should be merged into, or null to leave the choice to yt-dlp.
+        /// </summary>
+        public string? MergeOutputFormat { get; init; }
     }
 
     /// <summary>
@@ -329,6 +335,33 @@ internal class YtdlFormatPicker
 
         return true;
     }
+
+    /// <summary>
+    /// Container to pin when yt-dlp merges the picked pair, or null to let yt-dlp decide.
+    /// yt-dlp's own compat table (get_compatible_ext) doesn't know Opus is legal in MP4, so an mp4+opus
+    /// pair would come out as an MKV for no reason; ffmpeg muxes it with -c copy just fine.
+    /// A null leaves yt-dlp's default in place (which falls back to MKV).
+    /// </summary>
+    private static string? GetMergeOutputFormat(FormatData? videoFormat, FormatData? audioFormat)
+    {
+        if (videoFormat?.Extension is null || audioFormat?.AudioCodec is null)
+            return null;
+
+        return videoFormat.Extension switch
+        {
+            "mp4" when IsCompatibleAudio(audioFormat.AudioCodec, Mp4AudioCodecs) => "mp4",
+            "webm" when IsCompatibleAudio(audioFormat.AudioCodec, WebmAudioCodecs) => "webm",
+            _ => null
+        };
+    }
+
+    // opus in mp4 is legal (ffmpeg muxes it with -c copy) even though yt-dlp's table disagrees
+    private static readonly string[] Mp4AudioCodecs = ["mp4a", "aac", "opus"];
+
+    private static readonly string[] WebmAudioCodecs = ["opus", "vorb"];
+
+    private static bool IsCompatibleAudio(string audioCodec, string[] containerCodecs)
+        => containerCodecs.Any(codec => audioCodec.StartsWith(codec, StringComparison.OrdinalIgnoreCase));
 	
     private static readonly Regex FormatRegex = new("^(hevc.*|h265.*|vp0?9.*|avc.*|h264.*)");
 

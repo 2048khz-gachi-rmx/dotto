@@ -7,47 +7,44 @@ Video compression via ffmpeg with VP9 and AV1. Supports reaction-based message c
 ```
 Dotto.Ffmpeg.Contracts (interfaces)
   └── Dotto.Ffmpeg (implementations)
-        ├── FfmpegRunner            ← spawns ffmpeg process, returns stderr
-        ├── FfmpegTempCleanupService ← IHostedService, wipes stale temp files on start/stop
-        ├── Vp9CompressionStrategy  ← IVideoCompressorStrategy, 2-pass VP9
-        └── Av1CompressionStrategy  ← IVideoCompressorStrategy, single-pass AV1
-              └── Dotto.Application
-                    └── VideoCompressionService ← resolves strategy by key, delegates compression
-                          └── Dotto.Discord
-                                ├── CompressCommandHandler ← downloads video, compresses, builds response
-                                ├── Commands/Compress/ApplicationCommand.cs ← /compress slash + context menus
-                                ├── Commands/Compress/TextCommand.cs ← .compress prefix command
-                                ├── Commands/Compress/AutoVideoCompressor ← auto-compress event processor
-                                └── Commands/Compress/AutoCompressReactionProcessor ← reaction handler for auto-compress replies
-                                      ├── Services/ReactionManager ← generic session tracker for reaction-based workflows
-                                      └── EventHandlers/MessageReactionHandlerCoordinator ← dispatches reaction events to scoped processors
+        └── WorkerCompressionStrategy ← IVideoCompressorStrategy, forwards the stream to the media worker
+              └── Dotto.MediaWorker
+                    └── IMediaWorkerClient ← HTTP client for probe/download/compress on the private media bridge
+                          └── Dotto.Application
+                                └── VideoCompressionService ← resolves strategy by key, delegates compression
+                                      └── Dotto.Discord
+                                            ├── CompressCommandHandler ← downloads video, compresses, builds response
+                                            ├── Commands/Compress/ApplicationCommand.cs ← /compress slash + context menus
+                                            ├── Commands/Compress/TextCommand.cs ← .compress prefix command
+                                            ├── Commands/Compress/AutoVideoCompressor ← auto-compress event processor
+                                            └── Commands/Compress/AutoCompressReactionProcessor ← reaction handler for auto-compress replies
+                                                  ├── Services/ReactionManager ← generic session tracker for reaction-based workflows
+                                                  └── EventHandlers/MessageReactionHandlerCoordinator ← dispatches reaction events to scoped processors
 ```
 
-### FfmpegRunner Process Pattern
+### Worker Transport
 
-`FfmpegRunner` spawns ffmpeg using the same `TaskCompletionSource<int>` + `process.Exited` pattern as `YtdlDownloaderService`:
+ffmpeg never runs in the bot process. `WorkerCompressionStrategy` sends the input stream to the
+media worker (`PUT /compress?method=...`) and maps the returned stream/headers back onto
+`CompressionResult`. The worker spools the input to its tmpfs (two-pass VP9 reads it twice),
+runs ffmpeg in its own process group, and streams the encoded file back with `Content-Length`,
+original size, compressed size and extension headers. The bot passes the response stream
+straight to `AttachmentProperties`; it is forward-only and must not be rewound.
 
-- Cross-platform binary: `ffmpeg.exe` on Windows, `ffmpeg` otherwise (via `RuntimeInformation.IsOSPlatform`)
-- `EnableRaisingEvents = true` + `process.Exited` callback sets `TaskCompletionSource` result
-- `ct.Register(() => process.Kill())` for proper cancellation
-- Captures `StandardError` output; returns stderr on success, throws `ApplicationException` with stderr on non-zero exit code
-
-### FfmpegTempCleanupService
-
-An `IHostedService` registered via `AddHostedService` in `AddFfmpeg()`:
-
-- On `StartAsync`: wipes all stale files from the `dotto_ffmpeg` temp dir, then ensures the directory exists
-- On `StopAsync`: also cleans up stale files for graceful shutdown
-- Only deletes files matching known patterns (`ffmpeg_{guid}`, `out_{guid}.webm`, `out_{guid}.mp4`) to avoid removing unrelated temp files
-
+`Dotto.MediaWorker` is configured by `MediaWorker:BaseUrl`, which is required and validated at
+startup. Without a worker the bot refuses to start rather than falling back to a local ffmpeg.
+See `media-worker/README.md` for the worker API and deployment.
 ### Compression Strategies
 
 Strategies are registered as keyed scoped services by `CompressionMethod` enum:
 
-- `CompressionMethod.Vp9` → `Vp9CompressionStrategy` (2-pass VP9 + Opus audio)
-- `CompressionMethod.Av1` → `Av1CompressionStrategy` (single-pass SVT-AV1 + Opus audio)
+- `CompressionMethod.Vp9` → `WorkerCompressionStrategy` (worker-side 2-pass VP9 + Opus audio)
+- `CompressionMethod.Av1` → `WorkerCompressionStrategy` (worker-side single-pass SVT-AV1 + Opus audio)
 
-`CompressionResult` includes an `Extension` field set by the strategy (currently `.webm` for both). `VideoCompressionService` resolves the strategy by key and `CompressCommandHandler` uses `result.Extension` for output filenames.
+One strategy class covers both methods; the keyed `CompressionMethod` selects the codec the
+worker runs. `CompressionResult` includes an `Extension` field (`.webm` for VP9, `.mp4` for AV1).
+`VideoCompressionService` resolves the strategy by key and `CompressCommandHandler` uses
+`result.Extension` for output filenames.
 
 ### Compression Commands
 
@@ -72,10 +69,11 @@ Thresholds are applied by `CompressCommandHandler.CreateMessage` when `applyThre
 
 ### Temp File Lifecycle
 
-1. Strategy writes input to `input_{guid}{extension}` in system temp dir
-2. Strategy writes output to `dotto_ffmpeg` temp dir (VP9 also writes 2-pass log files there)
-3. Strategy reads output into a `MemoryStream`, then deletes its' temp files in `finally`
-4. On startup/shutdown, `FfmpegTempCleanupService` wipes any leftover files from `dotto_ffmpeg`
+1. The worker spools the uploaded input under its tmpfs `/work/tmp/compress_*`
+2. It runs the ffmpeg argv (VP9 also writes 2-pass log files there) in its own process group
+3. It streams the encoded file back and removes the whole scratch directory in `finally`
+4. The bot writes no ffmpeg input/output/pass-log files; the response stream is disposed after the
+   Discord message is sent (`CompressMediaResult` is async-disposable)
 
 ### Reaction-Based Message Control
 
@@ -113,8 +111,8 @@ User reacts 🖕 or ouse → same flow → delete bot reply message
 
 ## Quirks & Gotchas
 
-- **Compression temp files** use the system temp dir for input/output files and a dedicated `dotto_ffmpeg` subdirectory for ffmpeg logs and pass output.
-- **`CompressCommandHandler`** creates new `HttpClient` instances per video (not injected) — matches the pre-existing pattern in the codebase.
+- **Compression scratch space** lives entirely in the worker: the input is spooled under its tmpfs `/work`, ffmpeg runs there in its own process group, and the whole scratch directory is removed when the request ends. The bot writes no ffmpeg files; a non-seekable input with unknown length is the one exception - the worker client spools it to a bot-owned temp file (removed after the request) to learn its `Content-Length`.
+- **`CompressCommandHandler`** streams attachment downloads with `HttpCompletionOption.ResponseHeadersRead` so the input is never buffered in memory, creates new `HttpClient` instances per video (not injected) — matches the pre-existing pattern in the codebase, and appends failed-encode diagnostics to the reply content instead of attaching nothing silently.
 - **Reaction emoji duplication**: `AutoVideoCompressor` defines emojis to add (`_thumbsUp`, `_middleFinger`, `_ouse`) and `AutoCompressReactionProcessor` defines separate arrays to recognize them (`AcceptEmojis`, `RejectEmojis`). Changing an emoji requires updating both files. The ouse emoji (`ouse`, `1164630871589003326`) is hardcoded in both places with a TODO to unhardcode later.
 - **Reaction tracking is best-effort**: `AutoVideoCompressor` wraps reaction tracking in a bare `catch` block to avoid disrupting the compression flow if tracking fails.
 - **Admin check is stubbed**: `AutoCompressReactionProcessor.IsAuthorized` only allows the original message author to trigger actions. Admin check (via guild member lookup) is not implemented yet.

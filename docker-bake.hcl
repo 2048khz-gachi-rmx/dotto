@@ -26,7 +26,7 @@ target "defaults" {
 }
 
 group "default" {
-  targets = ["bot", "sandbox", "sandbox-firewall", "socket-protector"]
+  targets = ["bot", "media-worker", "sandbox", "sandbox-firewall", "socket-protector"]
 }
 
 # The bot. Its Dockerfile builds in a separate SDK stage, so `mode=max` would
@@ -41,6 +41,19 @@ target "bot" {
 
   cache-from = ["type=gha,scope=bot"]
   cache-to   = ["type=gha,scope=bot,mode=min,ignore-error=true"]
+}
+
+# All yt-dlp / ffmpeg execution. Starlette/uvicorn ASGI server plus static
+# media tools; rebuilt when server.py, worker.py, requirements.txt or the
+# Dockerfile changes.
+target "media-worker" {
+  inherits = ["defaults"]
+
+  context = "media-worker"
+  tags    = ["${REGISTRY}/dotto-media-worker:${TAG}"]
+
+  cache-from = ["type=gha,scope=media-worker"]
+  cache-to   = ["type=gha,scope=media-worker,mode=min,ignore-error=true"]
 }
 
 target "sandbox" {

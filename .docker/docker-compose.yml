@@ -44,6 +44,32 @@ services:
     mem_limit: 32mb
     restart: unless-stopped
 
+  # yt-dlp/ffmpeg run here, never in the bot process. Published on loopback so
+  # a locally run bot can reach it.
+  media-worker:
+    container_name: dotto_media_worker
+    image: dotto-media-worker:latest
+    build:
+      context: ../media-worker
+      dockerfile: Dockerfile
+    read_only: true
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /work:size=2g,mode=1777
+      - /tmp:size=256m,mode=1777
+    environment:
+      MEDIA_WORK_ROOT: /work
+      MEDIA_COOKIES_FILE: /app/resources/ytdlp-cookies.txt
+    volumes:
+      - ../dotto_resources:/app/resources
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
 networks:
   postgres:
     driver: bridge
