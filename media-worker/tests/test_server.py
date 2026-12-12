@@ -223,6 +223,75 @@ class JobTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.message, "yt-dlp exploded")
         self.assertEqual(os.listdir(worker._jobs_dir()), [])
 
+    async def test_download_pins_the_picked_container(self):
+        job_dir = os.path.join(self.tmp, "pinned")
+        os.makedirs(job_dir)
+        captured = {}
+
+        async def fake_run(argv, *_args, **_kwargs):
+            captured["argv"] = argv
+            path = os.path.join(job_dir, "dl_1_abc.mp4")
+            with open(path, "wb") as sink:
+                sink.write(b"media")
+            return 0, path.encode() + b"\n", b"", False
+
+        with mock.patch.object(worker, "run_child", side_effect=fake_run):
+            file = await worker._download_one(job_dir, {
+                "index": 1, "info_json": "{}", "format": "137+251",
+                "merge_output_format": "mp4", "query": "https://example.com/v",
+            })
+
+        argv = captured["argv"]
+        self.assertIn("--merge-output-format", argv)
+        self.assertEqual(argv[argv.index("--merge-output-format") + 1], "mp4")
+        # `--` ends option parsing, so the flag must come before it
+        self.assertLess(argv.index("--merge-output-format"), argv.index("--"))
+        self.assertEqual(file.extension, "mp4")
+
+    async def test_download_leaves_the_container_to_ytdlp_by_default(self):
+        job_dir = os.path.join(self.tmp, "default")
+        os.makedirs(job_dir)
+        captured = {}
+
+        async def fake_run(argv, *_args, **_kwargs):
+            captured["argv"] = argv
+            path = os.path.join(job_dir, "dl_1_abc.mkv")
+            with open(path, "wb") as sink:
+                sink.write(b"media")
+            return 0, path.encode() + b"\n", b"", False
+
+        with mock.patch.object(worker, "run_child", side_effect=fake_run):
+            await worker._download_one(job_dir, {
+                "index": 1, "info_json": "{}", "format": "137+251",
+                "query": "https://example.com/v",
+            })
+
+        self.assertNotIn("--merge-output-format", captured["argv"])
+
+    async def test_merge_output_format_reaches_the_download(self):
+        seen = {}
+
+        async def fake(job_dir, item, _cancel_event=None):
+            seen.update(item)
+            return await self._fake_download(job_dir, item)
+
+        with mock.patch.object(worker, "_download_one", side_effect=fake):
+            await worker.start_download("https://example.com/v", [
+                {"index": 1, "info_json": "{}", "format": "137+251",
+                 "merge_output_format": "mp4"},
+            ])
+
+        self.assertEqual(seen["merge_output_format"], "mp4")
+
+    async def test_start_download_rejects_an_unknown_container(self):
+        with self.assertRaises(worker.MediaError) as raised:
+            await worker.start_download("https://example.com/v", [
+                {"index": 1, "info_json": "{}", "format": "18",
+                 "merge_output_format": "avi"},
+            ])
+        self.assertEqual(raised.exception.status, 400)
+        self.assertEqual(os.listdir(worker._jobs_dir()), [])
+
     async def test_expired_job_is_reaped(self):
         with mock.patch.object(worker, "_download_one", side_effect=self._fake_download):
             job = await worker.start_download("https://example.com/v", [

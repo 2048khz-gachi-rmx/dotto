@@ -91,14 +91,14 @@ public class MediaWorkerClientTests
         var client = new MediaWorkerClient(Settings(), handler);
         var job = await client.StartDownloadAsync("https://example.com/v",
         [
-            new WorkerDownloadSelection(new WorkerProbeEntry(1, "{}"), "18"),
+            new WorkerDownloadSelection(new WorkerProbeEntry(1, "{}"), "137+251", "mp4"),
             new WorkerDownloadSelection(new WorkerProbeEntry(2, "{}"), "18"),
         ]);
 
         job.Files.Count.ShouldBe(2);
         job.Files[0].Size.ShouldBe(3);
 
-        // The wire shape is flat {index, info_json, format} objects, no matter
+        // The wire shape is flat {index, info_json, format, merge_output_format} objects, no matter
         // what the client-side selection record looks like.
         var download = handler.Requests.Single(r => r.Method == "POST");
         download.PathAndQuery.ShouldBe("/download");
@@ -109,11 +109,13 @@ public class MediaWorkerClientTests
         var selections = payload.RootElement.GetProperty("entries");
         selections.GetArrayLength().ShouldBe(2);
         selections[0].EnumerateObject().Select(property => property.Name)
-            .ShouldBe(["index", "info_json", "format"], ignoreOrder: true);
+            .ShouldBe(["index", "info_json", "format", "merge_output_format"], ignoreOrder: true);
         selections[0].GetProperty("index").GetInt32().ShouldBe(1);
         selections[0].GetProperty("info_json").GetString().ShouldBe("{}");
-        selections[0].GetProperty("format").GetString().ShouldBe("18");
+        selections[0].GetProperty("format").GetString().ShouldBe("137+251");
+        selections[0].GetProperty("merge_output_format").GetString().ShouldBe("mp4");
         selections[1].GetProperty("index").GetInt32().ShouldBe(2);
+        selections[1].GetProperty("merge_output_format").ValueKind.ShouldBe(JsonValueKind.Null);
 
         // The ASGI worker streams all of a job's files concurrently, so the
         // client opens every GET up front instead of deferring to first read.

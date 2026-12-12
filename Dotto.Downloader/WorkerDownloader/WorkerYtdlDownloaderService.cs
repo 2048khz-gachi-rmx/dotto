@@ -62,7 +62,9 @@ public class WorkerYtdlDownloaderService(IMediaWorkerClient client) : IDownloade
         try
         {
             job = await client.StartDownloadAsync(
-                query, [.. picked.Select(p => new WorkerDownloadSelection(p.Entry, p.Format.FormatString))],
+                query,
+                [.. picked.Select(p => new WorkerDownloadSelection(
+                    p.Entry, p.Format.FormatString, p.Format.MergeOutputFormat))],
                 cancellationToken);
         }
         catch (MediaWorkerException ex)

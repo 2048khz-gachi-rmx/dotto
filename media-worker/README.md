@@ -24,14 +24,16 @@ listens only on the private `media` bridge, and only the bot joins that bridge.
 | --- | --- | --- |
 | `GET` | `/ping` | health check (`{"status":"ok"}`) |
 | `POST` | `/probe` | `{query, max_entries}` → `{entries:[{index, info_json}]}` |
-| `POST` | `/download` | `{query, entries:[{index, info_json, format}]}` → `{job_id, files:[...]}` |
+| `POST` | `/download` | `{query, entries:[{index, info_json, format, merge_output_format?}]}` → `{job_id, files:[...]}` |
 | `GET` | `/jobs/{job_id}/files/{index}` | stream a downloaded file with `Content-Length` |
 | `DELETE` | `/jobs/{job_id}` | release a job and delete its files |
 | `PUT` | `/compress?method=vp9&crf=35&audio_bitrate_kbps=64` | raw input bytes → encoded bytes with `X-Original-Size`, `X-Compressed-Size`, `X-Extension` |
 
 `POST /download` only downloads the formats the bot selected; format policy
 stays in the bot (`YtdlFormatPicker`) because it encodes Discord upload and
-embed rules.
+embed rules. The optional `merge_output_format` (`mp4`/`webm`/`mkv`) is passed
+straight through to yt-dlp so the picker can pin the container; omit it to let
+yt-dlp choose (its own fallback is MKV).
 
 ## Environment
 

@@ -35,6 +35,10 @@ MAX_PROBE_BYTES = int(os.environ.get("MEDIA_MAX_PROBE_BYTES", str(32 * 1024 * 10
 MAX_COMPRESS_BYTES = int(os.environ.get("MEDIA_MAX_COMPRESS_BYTES", str(512 * 1024 * 1024)))
 MAX_INFO_JSON_BYTES = int(os.environ.get("MEDIA_MAX_INFO_JSON_BYTES", str(8 * 1024 * 1024)))
 
+# Containers the bot may pin when yt-dlp merges a video+audio pair. Anything else
+# is rejected, and an absent value leaves yt-dlp's own (conservative) pick in place.
+MERGE_OUTPUT_FORMATS = frozenset({"mp4", "webm", "mkv"})
+
 DOWNLOAD_TIMEOUT = int(os.environ.get("MEDIA_DOWNLOAD_TIMEOUT_SECONDS", "900"))
 COMPRESS_TIMEOUT = int(os.environ.get("MEDIA_COMPRESS_TIMEOUT_SECONDS", "900"))
 JOB_TTL_SECONDS = int(os.environ.get("MEDIA_JOB_TTL_SECONDS", "600"))
@@ -412,6 +416,7 @@ async def _download_one(job_dir: str, item: dict,
     index = int(item["index"])
     info_json = item.get("info_json") or ""
     fmt = item.get("format") or ""
+    merge_output_format = item.get("merge_output_format") or ""
     query = item.get("query") or ""
     if len(info_json.encode("utf-8")) > MAX_INFO_JSON_BYTES:
         raise MediaError(413, f"entry {index} metadata is too large")
@@ -423,6 +428,8 @@ async def _download_one(job_dir: str, item: dict,
         "--load-info-json", "-",
         "--print", "after_move:filepath",
         "--format", fmt,
+        # pin the container when the bot's picker has an opinion; before `--`, or it is a bare positional
+        *(("--merge-output-format", merge_output_format) if merge_output_format else ()),
         "--playlist-items", str(index),
         "--max-downloads", "1",
         "--restrict-filenames",
@@ -500,10 +507,17 @@ async def start_download(query: str, items: list[dict],
         fmt = item.get("format") or ""
         if not isinstance(info_json, str) or not isinstance(fmt, str):
             raise MediaError(400, "entry metadata and format must be strings")
+        merge_output_format = item.get("merge_output_format")
+        if merge_output_format in (None, ""):
+            merge_output_format = None
+        elif not isinstance(merge_output_format, str) or merge_output_format not in MERGE_OUTPUT_FORMATS:
+            raise MediaError(
+                400, f"merge_output_format must be one of: {', '.join(sorted(MERGE_OUTPUT_FORMATS))}")
         prepared.append({
             "index": index,
             "info_json": info_json,
             "format": fmt,
+            "merge_output_format": merge_output_format,
             "query": query,
         })
 

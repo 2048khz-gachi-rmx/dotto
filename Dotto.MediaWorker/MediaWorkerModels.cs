@@ -17,8 +17,8 @@ public sealed record WorkerProbeEntry(int Index, string InfoJson);
 /// <summary>One file of a download job: its entry index, size in bytes and file extension.</summary>
 public sealed record WorkerFileInfo(int Index, long Size, string? Extension);
 
-/// <summary>A picked download: the probe entry and the yt-dlp format string to download for it.</summary>
-public sealed record WorkerDownloadSelection(WorkerProbeEntry Entry, string Format);
+/// <summary>A picked download: the probe entry, the yt-dlp format string to download for it, and the container to merge into (null = yt-dlp's choice).</summary>
+public sealed record WorkerDownloadSelection(WorkerProbeEntry Entry, string Format, string? MergeOutputFormat = null);
 
 /// <summary>An encode result: the output stream, both sizes, and the output file extension.</summary>
 public sealed record WorkerCompressionResult(

@@ -77,6 +77,45 @@ public class WorkerDownloaderTests
     }
 
     [Test]
+    public async Task Picked_container_is_forwarded_to_the_worker()
+    {
+        const string info = """
+            {"title":"Video","ext":"mp4","format_id":"137+251","url":"https://example.com/v","formats":[
+              {"format_id":"137","ext":"mp4","video_ext":"mp4","audio_ext":"none","vcodec":"avc1.640028","acodec":"none","width":1920,"height":1080,"filesize":7343658},
+              {"format_id":"140","ext":"m4a","video_ext":"none","audio_ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","filesize":313727,"abr":129.759},
+              {"format_id":"251","ext":"webm","video_ext":"none","audio_ext":"webm","vcodec":"none","acodec":"opus","filesize":305084,"abr":126.322}
+            ]}
+            """;
+
+        var http = new MediaWorkerClient(Settings(), new DelegateHandler(_ =>
+            new HttpResponseMessage(HttpStatusCode.NoContent)));
+        var job = new WorkerDownloadJob(http, "job-1",
+            [new WorkerFileInfo(1, 10, "mp4")]);
+
+        var client = Substitute.For<IMediaWorkerClient>();
+        client.ProbeAsync("https://example.com/v", Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns([new WorkerProbeEntry(1, info)]);
+        client.StartDownloadAsync("https://example.com/v", Arg.Any<IReadOnlyList<WorkerDownloadSelection>>(),
+                Arg.Any<CancellationToken>())
+            .Returns(job);
+
+        var downloader = new WorkerYtdlDownloaderService(client);
+        var media = await downloader.Download("https://example.com/v",
+            new DownloadOptions { MaxFilesize = 10 * 1024 * 1024 });
+
+        // mp4 video + opus audio: yt-dlp's own table would merge this into an MKV
+        await client.Received(1).StartDownloadAsync(
+            "https://example.com/v",
+            Arg.Is<IReadOnlyList<WorkerDownloadSelection>>(selections =>
+                selections.Count == 1
+                && selections[0].Format == "137+251"
+                && selections[0].MergeOutputFormat == "mp4"),
+            Arg.Any<CancellationToken>());
+
+        media[0].Dispose();
+    }
+
+    [Test]
     public async Task Failed_file_open_is_not_hidden_by_a_failed_job_release()
     {
         var http = new MediaWorkerClient(Settings(), new DelegateHandler(request =>

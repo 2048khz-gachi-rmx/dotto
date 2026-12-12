@@ -71,7 +71,8 @@ public sealed class MediaWorkerClient : IMediaWorkerClient
         CancellationToken cancellationToken = default)
     {
         var selections = entries
-            .Select(entry => new DownloadSelectionRequest(entry.Entry.Index, entry.Entry.InfoJson, entry.Format))
+            .Select(entry => new DownloadSelectionRequest(
+                entry.Entry.Index, entry.Entry.InfoJson, entry.Format, entry.MergeOutputFormat))
             .ToList();
         var request = new HttpRequestMessage(HttpMethod.Post, "download")
         {
@@ -309,7 +310,7 @@ public sealed class MediaWorkerClient : IMediaWorkerClient
 
     private sealed record DownloadRequest(string Query, IReadOnlyList<DownloadSelectionRequest> Entries);
 
-    private sealed record DownloadSelectionRequest(int Index, string InfoJson, string Format);
+    private sealed record DownloadSelectionRequest(int Index, string InfoJson, string Format, string? MergeOutputFormat);
 
     private sealed record DownloadResponse(string JobId, List<WorkerFileInfo> Files);
 
