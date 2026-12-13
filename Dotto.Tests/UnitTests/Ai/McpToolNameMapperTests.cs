@@ -23,6 +23,22 @@ public class McpToolNameMapperTests
     }
 
     [Test]
+    public void DisplayName_ReadsAsAServerAndTool()
+    {
+        McpToolNameMapper.DisplayName("mcp__github__list_issues")
+            .ShouldBe("MCP: github.list_issues");
+        McpToolNameMapper.DisplayName("mcp__notes__do_thing")
+            .ShouldBe("MCP: notes.do_thing");
+    }
+
+    [Test]
+    public void DisplayName_LeavesBuiltInToolNamesAlone()
+    {
+        McpToolNameMapper.DisplayName("DownloadMedia").ShouldBe("DownloadMedia");
+        McpToolNameMapper.DisplayName("ForkSession").ShouldBe("ForkSession");
+    }
+
+    [Test]
     public void Names_AreIndependentOfConnectionAndToolOrder()
     {
         var first = _mapper.Map([

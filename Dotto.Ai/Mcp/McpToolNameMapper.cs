@@ -20,11 +20,31 @@ public sealed record McpNamedTool(
 /// </summary>
 public sealed class McpToolNameMapper
 {
+    public const string Prefix = "mcp__";
+
     private const int MaxNameLength = 64;
     private const int ShortHashChars = 8;
     private const int LongHashChars = 16;
     private static readonly Regex Invalid = new("[^a-z0-9_-]+", RegexOptions.Compiled);
     private static readonly Regex RepeatedUnderscore = new("_{2,}", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Human-facing form of a mapped name: <c>mcp__github__list_issues</c> becomes
+    /// <c>MCP: github.list_issues</c>. Discord renders the double underscores as formatting, and
+    /// the protocol name is not meant to be read.
+    /// </summary>
+    public static string DisplayName(string toolName)
+    {
+        if (!toolName.StartsWith(Prefix, StringComparison.Ordinal))
+            return toolName;
+
+        var body = toolName[Prefix.Length..];
+        var separator = body.IndexOf("__", StringComparison.Ordinal);
+
+        return separator <= 0
+            ? $"MCP: {body}"
+            : $"MCP: {body[..separator]}.{body[(separator + 2)..]}";
+    }
 
     public IReadOnlyList<McpNamedTool> Map(IEnumerable<McpConnection> connections)
     {
@@ -61,7 +81,7 @@ public sealed class McpToolNameMapper
 
     private static string Derive(string server, string tool)
     {
-        var name = $"mcp__{Sanitize(server, "server")}__{Sanitize(tool, "tool")}";
+        var name = $"{Prefix}{Sanitize(server, "server")}__{Sanitize(tool, "tool")}";
         return name.Length <= MaxNameLength ? name : name[..MaxNameLength];
     }
 

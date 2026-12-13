@@ -1,4 +1,5 @@
 using System.Globalization;
+using Dotto.Ai.Mcp;
 
 namespace Dotto.Ai.Agents.Sessions;
 
@@ -71,7 +72,7 @@ public static class SessionOverviewRenderer
 
     private static IEnumerable<string> CallLines(SessionOverviewCall call, int index)
     {
-        var title = $"### {index + 1}. {call.ToolName}";
+        var title = $"### {index + 1}. {McpToolNameMapper.DisplayName(call.ToolName)}";
         if (call.Turn > 0)
             title += $" (turn {call.Turn})";
         if (!call.Executed)
