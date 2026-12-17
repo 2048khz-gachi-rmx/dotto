@@ -4,12 +4,14 @@ using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Mcp;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
 using Dotto.Ai.Tools;
 using Dotto.Common.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Dotto.Ai;
 
@@ -22,6 +24,8 @@ public static class DependencyInjection
         services.AddOptions<AiSettings>()
             .Configure(configure)
             .ValidateOnStart();
+
+        services.AddSingleton<IValidateOptions<AiSettings>, AiSettingsValidator>();
 
         services.AddSingleton<IConfigurationOptionSchema>(
             new ConfigurationOptionSchema("Ai", typeof(AiSettings)));
@@ -87,6 +91,13 @@ public static class DependencyInjection
         services.AddScoped<TerminalTools>();
         services.AddScoped<IAiAgentFactory, AiAgentFactory>();
         services.AddScoped<ChatAssistant>();
+
+        services.AddSingleton<McpConnectionPolicy>();
+        services.AddSingleton<McpToolNameMapper>();
+        services.AddScoped<IMcpServerCatalog, McpServerCatalog>();
+        services.AddScoped<IMcpConnectionFactory, McpConnectionFactory>();
+        services.AddScoped<McpToolProvider>();
+        services.AddScoped<IMcpToolProvider>(sp => sp.GetRequiredService<McpToolProvider>());
 
         // Singleton: it does no per-run work, only reads configuration and takes the caller's gate.
         services.AddSingleton<ISessionOverviewWriter, SessionOverviewWriter>();

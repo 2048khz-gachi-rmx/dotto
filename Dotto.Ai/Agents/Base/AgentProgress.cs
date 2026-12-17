@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using System.Text;
+using Dotto.Ai.Mcp;
 using Dotto.Ai.Tools;
 
 namespace Dotto.Ai.Agents.Base;
@@ -187,7 +188,7 @@ public sealed class AgentProgress(int maxTurns)
     /// </summary>
     private static string RenderCore(ToolCall call)
     {
-        var line = $"{call.ToolName}: {Code(call.ArgumentPreview)}";
+        var line = $"{McpToolNameMapper.DisplayName(call.ToolName)}: {Code(call.ArgumentPreview)}";
         if (call is not { Completed: true, Result: { } result })
             return line;
 

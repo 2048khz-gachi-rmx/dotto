@@ -47,6 +47,83 @@ public class AiSettings
     /// </summary>
     [Required]
     public ChatAssistantSettings ChatAssistant { get; set; } = null!;
+
+    /// <summary>
+    /// Model Context Protocol integration. Resolved per interaction like the rest of
+    /// <see cref="AiSettings"/>; the resource guards under it are global-only so a guild cannot
+    /// raise the limits that protect the shared bot process.
+    /// </summary>
+    public McpSettings Mcp { get; set; } = new();
+}
+
+public class McpSettings
+{
+    /// <summary>All MCP integration is off when false; no server is contacted.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Per-user servers are skipped (and <c>add</c> is refused) when false.</summary>
+    public bool UserServersEnabled { get; set; } = true;
+
+    /// <summary>Aggregate budget for tool names, descriptions and input schemas.</summary>
+    [Range(1_000, int.MaxValue)]
+    public int MaxPromptChars { get; set; } = 50_000;
+
+    /// <summary>Per-call cap on the text handed back to the model.</summary>
+    [Range(100, int.MaxValue)]
+    public int MaxToolResultChars { get; set; } = 20_000;
+
+    /// <summary>Hard ceiling for one HTTP response body. Global-only.</summary>
+    [ConfigurationScopeSupport(ConfigurationScopeSupport.Global)]
+    [Range(64 * 1024, int.MaxValue)]
+    public int MaxResponseBytes { get; set; } = 8_388_608;
+
+    /// <summary>Hard ceiling for all tool-list responses in one discovery. Global-only.</summary>
+    [ConfigurationScopeSupport(ConfigurationScopeSupport.Global)]
+    [Range(64 * 1024, int.MaxValue)]
+    public int MaxDiscoveryBytes { get; set; } = 16_777_216;
+
+    /// <summary>One overall deadline for the whole discovery phase. Global-only.</summary>
+    [ConfigurationScopeSupport(ConfigurationScopeSupport.Global)]
+    public TimeSpan DiscoveryTimeout { get; set; } = TimeSpan.FromSeconds(20);
+
+    /// <summary>One tools/call timeout. Global-only.</summary>
+    [ConfigurationScopeSupport(ConfigurationScopeSupport.Global)]
+    public TimeSpan ToolTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Operator-defined servers, keyed by name.</summary>
+    public Dictionary<string, McpServerSettings> Servers { get; set; } = [];
+
+    /// <summary>
+    /// Finds a configured server ignoring case. Mirrors <see cref="AiSettings.FindPrompt"/>:
+    /// override rows are stored lowercase, so an exact lookup would miss a mixed-case key.
+    /// </summary>
+    public McpServerSettings? FindServer(string key)
+    {
+        if (Servers.TryGetValue(key, out var exact))
+            return exact;
+
+        foreach (var server in Servers)
+        {
+            if (server.Key.Equals(key, StringComparison.OrdinalIgnoreCase))
+                return server.Value;
+        }
+
+        return null;
+    }
+}
+
+public class McpServerSettings
+{
+    [Required]
+    public Uri? Url { get; set; }
+
+    /// <summary>Sent as a bearer token, or as <see cref="AuthHeader"/> when that names another header.</summary>
+    public string? ApiKey { get; set; }
+
+    /// <summary>Header used for <see cref="ApiKey"/>; the default is bearer authorization.</summary>
+    public string? AuthHeader { get; set; } = "Authorization";
+
+    public bool Enabled { get; set; } = true;
 }
 
 public class SteeringSettings

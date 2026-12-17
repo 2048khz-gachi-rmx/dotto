@@ -13,4 +13,3 @@
 docker-compose.yml
 Dockerfile
 Dockerfile.*
-**/FEATURE.md

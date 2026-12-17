@@ -1,5 +1,6 @@
 ﻿using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Mcp;
 using Dotto.Ai.Settings;
 using Dotto.Application.Configuration;
 using Dotto.Common;
@@ -74,6 +75,16 @@ public class ApplicationCommand(
                 messageHistory,
                 notes,
                 progress);
+        }
+        catch (McpPromptBudgetExceededException budget)
+        {
+            await ShowMcpLimitAsync(budget.PublicMessage, budget.Breakdown);
+            return;
+        }
+        catch (McpDiscoveryLimitExceededException limit)
+        {
+            await ShowMcpLimitAsync(limit.PublicMessage, null);
+            return;
         }
         catch
         {
@@ -154,6 +165,24 @@ public class ApplicationCommand(
         }
 
         await _aiHandler.LogUploadedMedia(sentMessage, response, Context.User.Id);
+    }
+
+    /// <summary>
+    /// The public answer stays generic; the per-server breakdown goes in an ephemeral followup so
+    /// a caller's private server names are not announced in the channel.
+    /// </summary>
+    private async Task ShowMcpLimitAsync(string publicMessage, string? breakdown)
+    {
+        await Context.Interaction.ModifyResponseAsync(options => options.Content = publicMessage);
+
+        if (breakdown is { Length: > 0 })
+        {
+            await FollowupAsync(new InteractionMessageProperties
+            {
+                Content = breakdown,
+                Flags = MessageFlags.Ephemeral
+            });
+        }
     }
 
     /// <summary>

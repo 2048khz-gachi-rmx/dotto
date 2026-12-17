@@ -17,6 +17,12 @@ public class ChatAssistantContext : AgentContext
     /// </summary>
     public long DeliveryLimitBytes { get; init; }
 
+    /// <summary>Whether any MCP tools are attached to this run.</summary>
+    public bool McpToolsEnabled { get; set; }
+
+    /// <summary>Number of MCP servers attached to this run.</summary>
+    public int McpServerCount { get; set; }
+
     /// <summary>
     /// Populated by the assistant once a session id exists, then persisted by the command handler
     /// after the sandbox is disposed. Null when the run failed before reaching the assistant.
