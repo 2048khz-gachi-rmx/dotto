@@ -2,6 +2,7 @@
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Images;
 using Dotto.Ai.Mcp;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
@@ -24,7 +25,8 @@ public class ChatAssistant(
     IAiAgentFactory agentFactory,
     ISessionHistoryStore sessionStore,
     IMcpToolProvider mcpToolProvider,
-    SteeringRegistry steering)
+    SteeringRegistry steering,
+    ImageInbox imageInbox)
 {
     private const string NoAnswerText =
         "The run stopped before producing an answer — it ran out of turns. Try a narrower request.";
@@ -114,6 +116,11 @@ public class ChatAssistant(
 
         if (steeringEnabled)
             hooks.Add(new SteeringHooks(queue));
+
+        // After the fork and steering: the fork replaces the conversation wholesale, and steering
+        // appends what arrived mid-run. Loaded images belong to the turn that just ran, so they
+        // must follow those rather than be dropped by the swap.
+        hooks.Add(new ImageDeliveryHooks(imageInbox));
 
         hooks.Add(new SessionHistoryHooks(
             sessionStore, context.CallerId, overview.SessionId, state.CreatedUtc, logger));
@@ -338,6 +345,7 @@ public class ChatAssistant(
             ["Notes"] = context.Notes,
 
             ["ToolsEnabled"] = sandboxEnabled,
+            ["ImageToolsEnabled"] = true,
             ["SteeringEnabled"] = steeringEnabled,
             ["McpToolsEnabled"] = context.McpToolsEnabled,
             ["McpServerCount"] = context.McpServerCount,

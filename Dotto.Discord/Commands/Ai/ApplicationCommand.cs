@@ -25,7 +25,7 @@ public class ApplicationCommand(
 {
     private readonly AiCommandHandler _aiHandler = serviceProvider.GetRequiredService<AiCommandHandler>();
 
-    private async Task Invoke(string userRequest, bool verbose = false)
+    private async Task Invoke(string userRequest, RestMessage? triggeringMessage = null, bool verbose = false)
     {
         // The boundary owns the scope: everything downstream (assistant, prompt provider)
         // resolves the same cached snapshot from it.
@@ -73,6 +73,7 @@ public class ApplicationCommand(
                 Context.Interaction.GuildId ?? 0,
                 uploadLimit,
                 messageHistory,
+                AiCommandHandler.ImageAttachments(triggeringMessage),
                 notes,
                 progress);
         }
@@ -230,10 +231,25 @@ public class ApplicationCommand(
         string userRequest,
         [SlashCommandParameter(Name = "verbose", Description = "Always include the tool-call transcript")]
         bool verbose = false)
-        => Invoke(userRequest, verbose);
+        => Invoke(userRequest, verbose: verbose);
 
     [MessageCommand("Ask AI",
         Contexts = [InteractionContextType.Guild, InteractionContextType.DMChannel, InteractionContextType.BotDMChannel])]
     public async Task InvokeMessage(RestMessage message)
-        => await Invoke(message.Content);
-}
+        => await Invoke(PlaceholderRequest(message), message);
+
+    /// <summary>
+    /// An image-only message has no content, and an empty prompt would leave the model nothing to
+    /// act on: say what was posted instead.
+    /// </summary>
+    internal static string PlaceholderRequest(RestMessage message) =>
+        string.IsNullOrWhiteSpace(message.Content)
+            ? $"What do you make of this{mount(message.Attachments.Count)}?"
+            : message.Content;
+
+    private static string mount(int attachments) => attachments switch
+    {
+        0 => " message",
+        1 => " attachment",
+        _ => $" {attachments} attachments"
+    };}

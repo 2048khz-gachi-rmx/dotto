@@ -5,6 +5,7 @@ using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Images;
 using Dotto.Ai.Mcp;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
@@ -184,7 +185,8 @@ public class ChatAssistantOverviewTests
             factory,
             store,
             mcp,
-            new SteeringRegistry());
+            new SteeringRegistry(),
+            new ImageInbox(4));
     }
 
     private static IPromptProvider PromptReturning(string text)

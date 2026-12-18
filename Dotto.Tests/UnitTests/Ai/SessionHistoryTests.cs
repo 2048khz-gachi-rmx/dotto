@@ -44,6 +44,40 @@ public class SessionHistoryTests
     }
 
     [Test]
+    public async Task StoredHistory_CarriesNoImagePayloadAndStillRestoresItsText()
+    {
+        var store = Substitute.For<ISessionHistoryStore>();
+        store.SaveAsync(default, default!, default!, default, default)
+            .ReturnsForAnyArgs(Task.FromResult(true));
+        var hooks = new SessionHistoryHooks(store, 41, "abc123", DateTime.UnixEpoch, NullLogger.Instance);
+
+        var image = new DataContent(new ReadOnlyMemory<byte>(new byte[4096].Select(_ => (byte)0xFF).ToArray()), "image/png");
+        var run = new AgentRun
+        {
+            Messages =
+            [
+                new ChatMessage(ChatRole.User, "hello"),
+                new ChatMessage(ChatRole.User, [new TextContent("here it is"), image]),
+                new ChatMessage(ChatRole.Assistant, "nice picture")
+            ]
+        };
+
+        await hooks.OnRunCompleted(run, CancellationToken.None)!(run, CancellationToken.None);
+
+        var data = (string)store.ReceivedCalls()
+            .Single(call => call.GetMethodInfo().Name == nameof(ISessionHistoryStore.SaveAsync))
+            .GetArguments()[2]!;
+
+        // A megabyte of base64 would be in here; the placeholder and media type are what is left.
+        data.ShouldNotContain("data:image");
+        data.Length.ShouldBeLessThan(4096);
+        SessionHistorySerializer.TryDeserialize(data, out var restored).ShouldBeTrue();
+        restored.Select(message => message.Text).ShouldBe(
+            ["hello", $"here it is{SessionHistorySerializer.ImagePlaceholder} (image/png)", "nice picture"]);
+        restored.SelectMany(message => message.Contents).OfType<DataContent>().ShouldBeEmpty();
+    }
+
+    [Test]
     public void AStoredSessionKeepsItsShapesThroughTheRoundTrip()
     {
         const string callId = "call_1";

@@ -4,6 +4,8 @@ using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
 using Dotto.Ai.Agents.Hooks;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Http;
+using Dotto.Ai.Images;
 using Dotto.Ai.Mcp;
 using Dotto.Ai.Prompts;
 using Dotto.Ai.Sandbox;
@@ -31,6 +33,8 @@ public static class DependencyInjection
             new ConfigurationOptionSchema("Ai", typeof(AiSettings)));
         services.AddSingleton<IConfigurationOptionSchema>(
             new ConfigurationOptionSchema("Ai:Sandbox", typeof(SandboxOptions)));
+        services.AddSingleton<IConfigurationOptionSchema>(
+            new ConfigurationOptionSchema("Ai:Images", typeof(ImageOptions)));
 
         services.AddScoped<ContextAccessor>();
 
@@ -39,6 +43,7 @@ public static class DependencyInjection
         RegisterPromptTemplates(services);
         ConfigureChatAssistant(services);
         RegisterSandboxOptions(services);
+        RegisterImageOptions(services);
         RegisterSandboxServices(services);
 
         return services;
@@ -67,8 +72,27 @@ public static class DependencyInjection
             .ValidateOnStart();
     }
 
-    private static void RegisterSandboxServices(IServiceCollection services)
+    private static void RegisterImageOptions(IServiceCollection services)
     {
+        services.AddOptions<ImageOptions>()
+            .BindConfiguration("Ai:Images")
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        services.AddSingleton(provider => provider.GetRequiredService<IOptions<ImageOptions>>().Value);
+
+        // Stateless, with one pooled connection handler each: the per-run budget and dedupe
+        // belong to the scoped inbox.
+        services.AddSingleton<ImagePipeline>();
+        services.AddSingleton<HttpImageFetcher>();
+
+        // Scoped: the budget and the pending queue are per invocation.
+        services.AddScoped(provider => new ImageInbox(
+            provider.GetRequiredService<ImageOptions>().MaxImagesPerInvocation));
+        services.AddScoped<ITriggeringImageLoader, TriggeringImageLoader>();
+    }
+
+    private static void RegisterSandboxServices(IServiceCollection services)    {
         // Singleton: DockerClient is thread-safe and pools connections.
         services.AddSingleton<IDockerClient>(_ => new DockerClientBuilder().Build());
 
@@ -89,6 +113,7 @@ public static class DependencyInjection
     {
         services.AddScoped<DiscordTools>();
         services.AddScoped<TerminalTools>();
+        services.AddScoped<ImageTools>();
         services.AddScoped<IAiAgentFactory, AiAgentFactory>();
         services.AddScoped<ChatAssistant>();
 

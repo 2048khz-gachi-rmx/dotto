@@ -65,6 +65,7 @@ public class SandboxDisabledTests
         services.AddSingleton(Substitute.For<IDockerClient>());
         services.AddSingleton(Substitute.For<IDownloaderServiceFactory>());
         services.AddSingleton(Substitute.For<IMediaDownloader>());
+        services.AddSingleton(Substitute.For<Dotto.MediaWorker.IMediaWorkerClient>());
 
         return (services.BuildServiceProvider(), storageBase, chatClient);
     }
@@ -82,7 +83,7 @@ public class SandboxDisabledTests
     }
 
     [Test]
-    public async Task DisabledAgent_ExposesNoTools()
+    public async Task DisabledAgent_ExposesOnlyToolsThatDoNotNeedTheSandbox()
     {
         var (provider, storageBase, chatClient) = BuildProvider(sandboxEnabled: false);
         try
@@ -99,8 +100,14 @@ public class SandboxDisabledTests
             await new AgentLoopRunner(factory.CreateChatClient(settings), run, [])
                 .RunAsync(CancellationToken.None);
 
-            // This is exactly what the model is offered: no tools at all.
-            (chatClient.LastOptions?.Tools?.Count ?? 0).ShouldBe(0);
+            // This is exactly what the model is offered: the URL image reader stays (it fetches on
+            // its own), and everything that needs a container is gone.
+            var offered = chatClient.LastOptions?.Tools?.Select(tool => tool.Name).ToList() ?? [];
+            offered.ShouldContain("ReadImageFromUrl");
+            offered.ShouldNotContain("ExecuteCommand");
+            offered.ShouldNotContain("UploadFile");
+            offered.ShouldNotContain("DownloadMedia");
+            offered.ShouldNotContain("ReadImageFromSandbox");
 
             // Resolving the agent (and building its tools) must not provision
             // per-caller storage, even indirectly.

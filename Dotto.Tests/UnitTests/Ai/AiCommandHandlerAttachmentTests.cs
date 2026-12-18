@@ -1,6 +1,8 @@
 ﻿using System.Text;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
+using Dotto.Ai.Images;
+using Dotto.Ai.Tools;
 using Dotto.Ai.Agents.Sessions;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
@@ -8,6 +10,7 @@ using Dotto.Application.Abstractions.Upload;
 using Dotto.Application.Configuration;
 using Dotto.Discord.CommandHandlers.Ai;
 using Dotto.Tests.Mocks;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using NetCord;
 using NetCord.Gateway;
@@ -46,6 +49,7 @@ public class AiCommandHandlerAttachmentTests
             dateTimeProvider: null!,
             overviewWriter: Substitute.For<ISessionOverviewWriter>(),
             logger: NullLogger<AiCommandHandler>.Instance,
+            imageLoader: new NullTriggeringImageLoader(),
             uploadService: uploadService);
 
     private static AgentAttachment Attachment(string fileName, long length, string? sourcePath = null)
@@ -241,6 +245,58 @@ public class AiCommandHandlerAttachmentTests
     }
 
     [Test]
+    public async Task Invoke_AttachesTheTriggeringImages_AndTheirNotes()
+    {
+        var image = new DataContent(new ReadOnlyMemory<byte>([1, 2, 3]), "image/png");
+        var loader = Substitute.For<ITriggeringImageLoader>();
+        loader.LoadAsync(
+                Arg.Is<IReadOnlyList<TriggeringImage>>(list => list.Count == 1),
+                Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new TriggeringImageBatch(
+                [image],
+                ["`loop.gif` is animated (3 frames); you are looking at its first frame."])));
+
+        ChatAssistantContext? seen = null;
+        var handler = new TestableAiCommandHandler(
+            new RecordingSandbox(), 5,
+            (context, _) =>
+            {
+                seen = context;
+                return Task.FromResult(new ChatAssistantResponse { Response = "ok" });
+            },
+            imageLoader: loader);
+
+        await handler.Invoke(
+            "what is this?", 1, "tester", 2, 3, DiscordLimit, [],
+            images: [new TriggeringImage("loop.gif", "https://cdn.example.com/loop.gif")]);
+
+        var prompt = seen!.Messages[^1];
+        prompt.Role.ShouldBe(Microsoft.Extensions.AI.ChatRole.User);
+        prompt.Contents.OfType<DataContent>().Count().ShouldBe(1);
+        prompt.Text.ShouldContain("images=\"1\"");
+        prompt.Text.ShouldContain("first frame");
+    }
+
+    [Test]
+    public async Task Invoke_WithoutImages_BuildsATextOnlyPrompt()
+    {
+        ChatAssistantContext? seen = null;
+        var handler = new TestableAiCommandHandler(
+            new RecordingSandbox(), 5,
+            (context, _) =>
+            {
+                seen = context;
+                return Task.FromResult(new ChatAssistantResponse { Response = "ok" });
+            });
+
+        await handler.Invoke("hi", 1, "tester", 2, 0, DiscordLimit, []);
+
+        var prompt = seen!.Messages[^1];
+        prompt.Contents.Count.ShouldBe(1);
+        prompt.Contents[0].ShouldBeOfType<Microsoft.Extensions.AI.TextContent>();
+    }
+
+    [Test]
     public async Task Invoke_WritesTheOverviewOnceAfterTheSandboxIsDisposed()
     {
         var sandbox = new RecordingSandbox();
@@ -332,7 +388,8 @@ public class AiCommandHandlerAttachmentTests
         ISandbox sandbox,
         int maxAttachments,
         Func<ChatAssistantContext, CancellationToken, Task<ChatAssistantResponse>> invoke,
-        ISessionOverviewWriter? overviewWriter = null)
+        ISessionOverviewWriter? overviewWriter = null,
+        ITriggeringImageLoader? imageLoader = null)
         : AiCommandHandler(
             chatAssistant: null!,
             sandbox: sandbox,
@@ -341,7 +398,8 @@ public class AiCommandHandlerAttachmentTests
             dbContext: null!,
             dateTimeProvider: null!,
             overviewWriter: overviewWriter ?? Substitute.For<ISessionOverviewWriter>(),
-            logger: NullLogger<AiCommandHandler>.Instance)
+            logger: NullLogger<AiCommandHandler>.Instance,
+            imageLoader: imageLoader ?? new NullTriggeringImageLoader())
     {
         internal override ulong? SelfUserId => SelfId;
 

@@ -23,6 +23,7 @@
       <ProjectReference Include="..\Dotto.Downloader.Contracts\Dotto.Downloader.Contracts.csproj" />
       <ProjectReference Include="..\Dotto.Application\Dotto.Application.csproj" />
       <ProjectReference Include="..\Dotto.Database\Dotto.Database.csproj" />
+      <ProjectReference Include="..\Dotto.MediaWorker\Dotto.MediaWorker.csproj" />
     </ItemGroup>
 
     <ItemGroup>

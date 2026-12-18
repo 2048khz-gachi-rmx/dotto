@@ -287,6 +287,107 @@ async def compress_endpoint(request: Request) -> Response:
             await cleanup()
 
 
+async def image_normalize_endpoint(request: Request) -> Response:
+    """Scale a still image to fit a box, or take the first frame of an animation.
+
+    The bot sends the original bytes; the worker owns every decode. The response is the encoded
+    image, with the animation state and frame count as headers so the bot can tell the model what
+    it is looking at.
+    """
+    declared = request.headers.get("content-length")
+    if declared is None:
+        raise worker.MediaError(411, "Content-Length is required")
+    try:
+        length = int(declared)
+    except ValueError as error:
+        raise worker.MediaError(400, "invalid Content-Length") from error
+    if length <= 0:
+        raise worker.MediaError(411, "Content-Length is required")
+    if length > worker.MAX_IMAGE_BYTES:
+        raise worker.MediaError(413, "input exceeds the image limit")
+
+    max_dimension = worker._parse_int(request.query_params.get("max_dimension"), 2048, 16, 8192)
+    fmt = (request.query_params.get("format") or "png").lower()
+    if fmt not in ("png", "jpeg"):
+        raise worker.MediaError(400, f"unsupported image format: {fmt}")
+
+    # The bot walked the container header itself, which is what decides this; ffprobe's frame
+    # count only fills in the number the model is told.
+    animated = (request.query_params.get("animated") or "") in ("1", "true")
+
+    try:
+        await asyncio.wait_for(
+            worker._process_slots().acquire(), timeout=max(0.01, worker.COMPRESS_QUEUE_WAIT))
+    except TimeoutError:
+        return _error_response(worker.MediaError(503, "media worker is busy"))
+
+    work_dir = os.path.join(worker._tmp_dir(), f"image_{uuid.uuid4().hex}")
+    input_path = os.path.join(work_dir, "input")
+    extension = "png" if fmt == "png" else "jpg"
+    output_path = os.path.join(work_dir, f"output.{extension}")
+    cleanup = _CompressionCleanup(work_dir)
+    with worker._ACTIVE_SCRATCH_LOCK:
+        worker._ACTIVE_SCRATCH.add(work_dir)
+
+    deadline = time.monotonic() + worker.IMAGE_TIMEOUT
+    handed_off = False
+    try:
+        os.makedirs(work_dir, exist_ok=True)
+        received = 0
+        stream = request.stream().__aiter__()
+        async with await anyio.open_file(input_path, "wb") as sink:
+            while received < length:
+                if time.monotonic() > deadline:
+                    raise worker.MediaError(408, "image upload exceeded the request deadline")
+                try:
+                    async with asyncio.timeout(worker.HTTP_IDLE_TIMEOUT):
+                        chunk = await stream.__anext__()
+                except TimeoutError as error:
+                    raise worker.MediaError(408, "image upload stalled") from error
+                except (StopAsyncIteration, ClientDisconnect) as error:
+                    raise worker.MediaError(
+                        400, "client closed the connection before sending the declared body") from error
+                received += len(chunk)
+                if received > length:
+                    raise worker.MediaError(400, "body exceeds the declared Content-Length")
+                await sink.write(chunk)
+
+        async with disconnect_watch(request) as cancel:
+            width, height, frames = await worker.probe_image(input_path, deadline, slot_held=True)
+            await worker.run_image_normalize(input_path, output_path, max_dimension, fmt,
+                                             cancel_event=cancel, slot_held=True, deadline=deadline)
+
+        output_size = os.path.getsize(output_path)
+        response = _OwnedStreamingResponse(
+            open(output_path, "rb"),
+            cleanup,
+            media_type=f"image/{fmt}",
+            headers={
+                "Content-Length": str(output_size),
+                "X-Output-Size": str(output_size),
+                "X-Output-Format": fmt,
+                "X-Extension": extension,
+                "X-Width": str(width),
+                "X-Height": str(height),
+                "X-Animated": "1" if animated or frames > 1 else "0",
+                # Empty when the count did not finish: the bot then says "animated" without a number.
+                "X-Frames": str(frames) if frames > 0 else "",
+            },
+        )
+        handed_off = True
+        return response
+    except worker.MediaError as error:
+        return _error_response(error)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:  # noqa: BLE001 - always answer instead of dropping the socket
+        worker.log(f"unhandled image error: {error!r}")
+        return _error_response(worker.MediaError(500, "internal error"))
+    finally:
+        if not handed_off:
+            await cleanup()
+
+
 async def media_error_handler(_request: Request, error: worker.MediaError) -> Response:
     return _error_response(error)
 
@@ -344,6 +445,7 @@ app = Starlette(
         Route("/probe", probe_endpoint, methods=["POST"]),
         Route("/download", download_endpoint, methods=["POST"]),
         Route("/compress", compress_endpoint, methods=["PUT"]),
+        Route("/image/normalize", image_normalize_endpoint, methods=["PUT"]),
         Route("/jobs/{job_id}/files/{index:int}", job_file_endpoint, methods=["GET"]),
         Route("/jobs/{job_id}", delete_job_endpoint, methods=["DELETE"]),
     ],

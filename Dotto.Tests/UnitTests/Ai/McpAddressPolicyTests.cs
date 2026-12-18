@@ -1,4 +1,5 @@
 using System.Net;
+using Dotto.Ai.Http;
 using Dotto.Ai.Mcp;
 using Shouldly;
 
@@ -11,7 +12,7 @@ public class McpAddressPolicyTests
     [TestCase("2606:4700:4700::1111")]
     [TestCase("2001:4860:4860::8888")]
     public void PublicAddresses_AreAccepted(string value) =>
-        McpAddressPolicy.IsPublic(IPAddress.Parse(value)).ShouldBeTrue();
+        PublicAddressPolicy.IsPublic(IPAddress.Parse(value)).ShouldBeTrue();
 
     [TestCase("0.0.0.0")]
     [TestCase("10.0.0.5")]
@@ -41,7 +42,7 @@ public class McpAddressPolicyTests
     [TestCase("100::1")]
     [TestCase("::ffff:10.0.0.1")]
     public void BlockedAddresses_AreRejected(string value) =>
-        McpAddressPolicy.IsPublic(IPAddress.Parse(value)).ShouldBeFalse();
+        PublicAddressPolicy.IsPublic(IPAddress.Parse(value)).ShouldBeFalse();
 
     [Test]
     public void ServerNames_FollowTheContract()

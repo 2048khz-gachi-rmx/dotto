@@ -26,6 +26,7 @@ WORK_ROOT = os.environ.get("MEDIA_WORK_ROOT", "/work")
 
 YTDLP_BIN = os.environ.get("YTDLP_BIN", "yt-dlp")
 FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
+FFPROBE_BIN = os.environ.get("FFPROBE_BIN", "ffprobe")
 COOKIES_FILE = os.environ.get("MEDIA_COOKIES_FILE", "")
 
 # Per-request limits.
@@ -33,6 +34,7 @@ MAX_PROBE_ENTRIES = int(os.environ.get("MEDIA_MAX_PROBE_ENTRIES", "50"))
 MAX_DOWNLOAD_ENTRIES = int(os.environ.get("MEDIA_MAX_DOWNLOAD_ENTRIES", "20"))
 MAX_PROBE_BYTES = int(os.environ.get("MEDIA_MAX_PROBE_BYTES", str(32 * 1024 * 1024)))
 MAX_COMPRESS_BYTES = int(os.environ.get("MEDIA_MAX_COMPRESS_BYTES", str(512 * 1024 * 1024)))
+MAX_IMAGE_BYTES = int(os.environ.get("MEDIA_MAX_IMAGE_BYTES", str(32 * 1024 * 1024)))
 MAX_INFO_JSON_BYTES = int(os.environ.get("MEDIA_MAX_INFO_JSON_BYTES", str(8 * 1024 * 1024)))
 
 # Containers the bot may pin when yt-dlp merges a video+audio pair. Anything else
@@ -41,6 +43,9 @@ MERGE_OUTPUT_FORMATS = frozenset({"mp4", "webm", "mkv"})
 
 DOWNLOAD_TIMEOUT = int(os.environ.get("MEDIA_DOWNLOAD_TIMEOUT_SECONDS", "900"))
 COMPRESS_TIMEOUT = int(os.environ.get("MEDIA_COMPRESS_TIMEOUT_SECONDS", "900"))
+IMAGE_TIMEOUT = int(os.environ.get("MEDIA_IMAGE_TIMEOUT_SECONDS", "120"))
+# Counting frames decodes every one of them, so a long animation must not cost the whole budget.
+FRAME_COUNT_TIMEOUT = int(os.environ.get("MEDIA_FRAME_COUNT_TIMEOUT_SECONDS", "10"))
 JOB_TTL_SECONDS = int(os.environ.get("MEDIA_JOB_TTL_SECONDS", "600"))
 SCRATCH_TTL_SECONDS = max(JOB_TTL_SECONDS, COMPRESS_TIMEOUT * 2 + 60)
 MAX_CONCURRENT_PROCESSES = int(os.environ.get("MEDIA_MAX_CONCURRENT_PROCESSES", "3"))
@@ -711,6 +716,98 @@ async def run_compression(input_path: str, output_path: str, method: str, crf: i
                              _error_details(stderr))
         if rc != 0:
             raise MediaError(422, f"ffmpeg exited with code {rc}", _error_details(stderr))
+
+
+# --------------------------------------------------------------------------
+# Image normalization
+# --------------------------------------------------------------------------
+
+async def probe_image(input_path: str, deadline: float, slot_held: bool = False) -> tuple[int, int, int]:
+    """(width, height, frame_count) from ffprobe; a frame count of 0 means "did not finish".
+
+    The caller already knows whether the file is animated from its own header walk; this count
+    only feeds the sentence the model reads, so it is best effort and bounded rather than a reason
+    to fail a request.
+    """
+    argv = [
+        FFPROBE_BIN, "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height", "-of", "json",
+        input_path,
+    ]
+    rc, stdout, stderr, timed_out = await run_child(argv, int(max(1, deadline - time.monotonic())),
+                                                  slot_held=slot_held)
+    if timed_out:
+        raise MediaError(504, "ffprobe exceeded the image deadline", _error_details(stderr))
+    if rc != 0:
+        raise MediaError(422, f"ffprobe exited with code {rc}", _error_details(stderr))
+
+    try:
+        stream = json.loads(stdout)["streams"][0]
+        width = int(stream["width"])
+        height = int(stream["height"])
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        raise MediaError(422, "ffprobe reported no usable image stream") from error
+
+    count_argv = [
+        FFPROBE_BIN, "-v", "error", "-select_streams", "v:0", "-count_frames",
+        "-show_entries", "stream=nb_read_frames", "-of", "json",
+        input_path,
+    ]
+    count_deadline = min(deadline, time.monotonic() + FRAME_COUNT_TIMEOUT)
+    rc, stdout, _stderr, timed_out = await run_child(
+        count_argv, int(max(1, count_deadline - time.monotonic())), slot_held=slot_held)
+
+    frames = 0
+    if rc == 0 and not timed_out:
+        try:
+            frames = int(json.loads(stdout)["streams"][0].get("nb_read_frames") or 0)
+        except (ValueError, KeyError, IndexError, TypeError):
+            frames = 0
+
+    return width, height, frames
+
+
+def _scale_filter(max_dimension: int) -> str:
+    """Fit inside a max_dimension square without upscaling or changing the aspect ratio."""
+    return (f"scale=w='min(iw,{max_dimension})':h='min(ih,{max_dimension})'"
+            ":force_original_aspect_ratio=decrease")
+
+
+async def run_image_normalize(input_path: str, output_path: str, max_dimension: int, fmt: str,
+                             cancel_event: asyncio.Event | None = None, slot_held: bool = False,
+                             deadline: float | None = None) -> None:
+    """Scale a still image to fit ``max_dimension`` and encode it as ``fmt``.
+
+    ``-frames:v 1`` is what turns an animation into its first frame. The filter only ever
+    shrinks: an image already inside the box keeps its pixels.
+    """
+    if fmt not in ("png", "jpeg"):
+        raise MediaError(400, f"unsupported image format: {fmt}")
+
+    deadline = deadline if deadline is not None else time.monotonic() + IMAGE_TIMEOUT
+    pix_fmt = "rgba" if fmt == "png" else "yuvj420p"
+    argv = [
+        FFMPEG_BIN, "-nostdin", "-v", "error", "-y", "-i", input_path,
+        "-map_metadata", "-1", "-frames:v", "1", "-vf", _scale_filter(max_dimension),
+        "-pix_fmt", pix_fmt,
+    ]
+    if fmt == "jpeg":
+        argv += ["-q:v", "3"]
+    argv.append(output_path)
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise MediaError(504, f"ffmpeg exceeded the {IMAGE_TIMEOUT}s image deadline")
+
+    rc, _stdout, stderr, timed_out = await run_child(
+        argv, int(remaining), cancel_event=cancel_event, slot_held=slot_held)
+    if rc == OUTPUT_OVERFLOW_RC:
+        raise MediaError(422, "ffmpeg output exceeded the allowed size", _error_details(stderr))
+    if timed_out:
+        raise MediaError(504, f"ffmpeg exceeded the {IMAGE_TIMEOUT}s image deadline",
+                         _error_details(stderr))
+    if rc != 0:
+        raise MediaError(422, f"ffmpeg exited with code {rc}", _error_details(stderr))
 
 
 def _parse_int(value, default: int, minimum: int, maximum: int) -> int:
