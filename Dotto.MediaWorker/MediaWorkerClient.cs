@@ -202,6 +202,64 @@ public sealed class MediaWorkerClient : IMediaWorkerClient
         }
     }
 
+    public async Task<WorkerImageResult> NormalizeImageAsync(
+        Stream input,
+        long length,
+        int maxDimension,
+        string format,
+        bool animated,
+        CancellationToken cancellationToken = default)
+    {
+        var query = $"image/normalize?max_dimension={maxDimension}" +
+                    $"&format={Uri.EscapeDataString(format)}&animated={(animated ? 1 : 0)}";
+
+        // The worker rejects chunked bodies, so the length it needs comes from the caller's own
+        // metadata (a fetched Content-Length or the sandbox's announced size).
+        var request = new HttpRequestMessage(HttpMethod.Put, query)
+        {
+            Content = new StreamContent(new NonDisposingStream(input), 81920)
+            {
+                Headers = { ContentLength = length }
+            },
+        };
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        }
+        catch
+        {
+            request.Dispose();
+            throw;
+        }
+
+        try
+        {
+            await ThrowIfErrorAsync(response, cancellationToken);
+
+            var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var size = ReadLongHeader(response, "X-Output-Size", response.Content.Headers.ContentLength ?? 0);
+            var extension = ReadHeader(response, "X-Extension", format);
+
+            return new WorkerImageResult(
+                new ResponseOwningStream(stream, response, request, request.Content, _settings.StreamIdleTimeout, size),
+                size,
+                ReadHeader(response, "X-Output-Format", format) == "jpeg" ? "image/jpeg" : "image/png",
+                extension,
+                (int)ReadLongHeader(response, "X-Width", 0),
+                (int)ReadLongHeader(response, "X-Height", 0),
+                ReadHeader(response, "X-Animated", "0") == "1",
+                (int)ReadLongHeader(response, "X-Frames", 0));
+        }
+        catch
+        {
+            response.Dispose();
+            request.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>Copies <paramref name="input"/> to a temp file readable with a known length.</summary>
     private static async Task<FileStream> SpoolToTempFileAsync(Stream input, CancellationToken cancellationToken)
     {
@@ -244,6 +302,11 @@ public sealed class MediaWorkerClient : IMediaWorkerClient
         => response.Headers.TryGetValues(name, out var values)
            && long.TryParse(values.FirstOrDefault(), out var value)
             ? value
+            : fallback;
+
+    private static string ReadHeader(HttpResponseMessage response, string name, string fallback)
+        => response.Headers.TryGetValues(name, out var values)
+            ? values.FirstOrDefault() is { Length: > 0 } value ? value : fallback
             : fallback;
 
     internal async Task<HttpResponseMessage> SendAsync(

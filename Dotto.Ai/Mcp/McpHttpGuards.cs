@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using Dotto.Ai.Http;
 
 namespace Dotto.Ai.Mcp;
 
@@ -56,8 +57,8 @@ internal sealed class McpResponseLimitHandler(
 
             var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             var original = response.Content;
-            var limited = new StreamContent(
-                new LimitedReadStream(stream, maxResponseBytes, discoveryBudget));
+            var limited = new StreamContent(new LimitedReadStream(
+                stream, maxResponseBytes, "MCP response", discoveryBudget.Add));
 
             foreach (var header in original.Headers)
             {
@@ -72,79 +73,6 @@ internal sealed class McpResponseLimitHandler(
         {
             response.Dispose();
             throw;
-        }
-    }
-
-    private sealed class LimitedReadStream(
-        Stream inner,
-        long maxResponseBytes,
-        McpDiscoveryBudget discoveryBudget) : Stream
-    {
-        // Reading the whole body up front (for example ReadAtLeastAsync into a max+1 buffer)
-        // would break SSE, which stays open, and would buffer the response before the SDK sees it.
-        // Wrapping the live stream is what keeps the ceiling hard while preserving streaming.
-        private long _read;
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            var read = inner.Read(buffer, offset, count);
-            Track(read);
-            return read;
-        }
-
-        public override async ValueTask<int> ReadAsync(
-            Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            var read = await inner.ReadAsync(buffer, cancellationToken);
-            Track(read);
-            return read;
-        }
-
-        public override Task<int> ReadAsync(
-            byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
-
-        public override void Flush() => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-                inner.Dispose();
-            base.Dispose(disposing);
-        }
-
-        public override async ValueTask DisposeAsync()
-        {
-            await inner.DisposeAsync();
-            await base.DisposeAsync();
-        }
-
-        private void Track(int read)
-        {
-            if (read <= 0)
-                return;
-
-            _read += read;
-            if (_read > maxResponseBytes)
-            {
-                throw new IOException(
-                    $"MCP response exceeded the {maxResponseBytes:N0}-byte per-response ceiling.");
-            }
-
-            discoveryBudget.Add(read);
         }
     }
 }

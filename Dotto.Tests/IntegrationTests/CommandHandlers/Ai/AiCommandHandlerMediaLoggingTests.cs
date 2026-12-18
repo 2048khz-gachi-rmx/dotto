@@ -12,6 +12,7 @@ using NetCord.JsonModels;
 using NetCord.Rest;
 using NSubstitute;
 using Shouldly;
+using Dotto.Tests.Mocks;
 
 namespace Dotto.Tests.IntegrationTests.CommandHandlers.Ai;
 
@@ -37,6 +38,7 @@ public class AiCommandHandlerMediaLoggingTests : TestDatabaseFixtureBase
             dateTimeProvider: TestDateTimeProvider,
             overviewWriter: Substitute.For<ISessionOverviewWriter>(),
             logger: NullLogger<AiCommandHandler>.Instance,
+            imageLoader: new NullTriggeringImageLoader(),
             uploadService: _mockUploadService);
     }
 

@@ -50,7 +50,7 @@ internal sealed class AiAgentFactory : IAiAgentFactory
         _sandboxOptions = sandboxOptions;
         _chatClientFactory = chatClientFactory;
     }
-    private static readonly Type[] ToolClasses = [typeof(DiscordTools), typeof(TerminalTools)];
+    private static readonly Type[] ToolClasses = [typeof(DiscordTools), typeof(TerminalTools), typeof(ImageTools)];
 
     private static readonly Lazy<IEnumerable<(Type SourceType, (MethodInfo Method, ToolAttribute Attribute)[] Tools)>>
         UserAssistantTools = new(() => GetToolMethods(ToolClasses)

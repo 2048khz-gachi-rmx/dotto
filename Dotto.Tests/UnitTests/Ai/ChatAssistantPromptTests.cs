@@ -140,4 +140,26 @@ public class ChatAssistantPromptTests
 
         prompt.ShouldNotContain(".dotto/sessions");
     }
+
+    [Test]
+    public async Task Render_DocumentsTheImageTools()
+    {
+        var prompt = await RenderAsync(CreateContext(), sandboxEnabled: true);
+
+        prompt.ShouldContain("ReadImageFromUrl");
+        prompt.ShouldContain("ReadImageFromSandbox");
+        prompt.ShouldContain("next");
+        prompt.ShouldContain("animated");
+        prompt.ShouldContain("first frame");
+    }
+
+    [Test]
+    public async Task Render_WithoutTheSandbox_KeepsTheUrlReaderOnly()
+    {
+        var prompt = await RenderAsync(CreateContext());
+
+        prompt.ShouldContain("ReadImageFromUrl");
+        prompt.ShouldNotContain("ReadImageFromSandbox");
+        prompt.ShouldNotContain("DownloadMedia");
+    }
 }

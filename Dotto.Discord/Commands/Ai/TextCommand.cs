@@ -77,6 +77,7 @@ public class TextCommand(
                     guildId,
                     uploadLimit,
                     messageHistory,
+                    AiCommandHandler.ImageAttachments(Context.Message),
                     progress: progress);
             }
         }

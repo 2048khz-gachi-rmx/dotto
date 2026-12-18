@@ -27,6 +27,20 @@ public sealed record WorkerCompressionResult(
     long CompressedSize,
     string Extension);
 
+/// <summary>
+/// A normalized still image: its encoded bytes, the media type to send with them, the size, the
+/// output extension, and whether the source was animated (with its frame count, 0 when unknown).
+/// </summary>
+public sealed record WorkerImageResult(
+    Stream Stream,
+    long Size,
+    string MediaType,
+    string Extension,
+    int Width,
+    int Height,
+    bool Animated,
+    int FrameCount);
+
 /// <summary>The media worker API as the bot uses it: probe a query, download selected entries, compress a stream.</summary>
 public interface IMediaWorkerClient
 {
@@ -44,5 +58,18 @@ public interface IMediaWorkerClient
         string method,
         int crf,
         int audioBitrateKbps,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Scales a still image to fit <paramref name="maxDimension"/> (never up), or takes the first
+    /// frame of an animation. The bot decides pass-through itself; this is only called when the
+    /// bytes must change, and every decode happens on the worker.
+    /// </summary>
+    Task<WorkerImageResult> NormalizeImageAsync(
+        Stream input,
+        long length,
+        int maxDimension,
+        string format,
+        bool animated,
         CancellationToken cancellationToken = default);
 }

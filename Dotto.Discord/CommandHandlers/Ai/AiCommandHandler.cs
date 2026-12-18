@@ -3,6 +3,8 @@ using Dotto.Ai.Agents;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
 using Dotto.Ai.Agents.Sessions;
+using Dotto.Ai.Images;
+using Dotto.Ai.Tools;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
 using Dotto.Application.Abstractions.Upload;
@@ -27,6 +29,7 @@ public class AiCommandHandler(
     IDateTimeProvider dateTimeProvider,
     ISessionOverviewWriter overviewWriter,
     ILogger<AiCommandHandler> logger,
+    ITriggeringImageLoader imageLoader,
     IUploadService? uploadService = null)
 {
     /// <summary>
@@ -41,6 +44,7 @@ public class AiCommandHandler(
         ulong guildId,
         long discordUploadLimit,
         IList<RestMessage> messages,
+        IReadOnlyList<TriggeringImage>? images = null,
         IReadOnlyList<ContextNote>? notes = null,
         AgentProgress? progress = null,
         CancellationToken ct = default)
@@ -58,9 +62,26 @@ public class AiCommandHandler(
             .Where(m => !m.Text.IsNullOrEmpty())
             .ToList();
 
+        // The triggering message's own images, through the same pipeline (and budget) the tools
+        // use, so an over-limit or unreadable attachment becomes a sentence the model reads
+        // instead of silently missing content.
+        var attachments = await imageLoader.LoadAsync(images ?? [], ct);
+
         var queryXml = BuildSimpleHistoryElement(callerName, userRequest);
         queryXml.Name = "prompt";
-        aiMessages.Add(new ChatMessage(ChatRole.User, queryXml.ToString()));
+
+        if (attachments.Contents.Count > 0)
+        {
+            queryXml.Add(new XAttribute("images", attachments.Contents.Count));
+            queryXml.Add(ImageNoteElement("the images attached to this prompt are attached to this message"));
+        }
+
+        if (attachments.Notes.Count > 0)
+            queryXml.Add(BuildImageNotes(attachments.Notes));
+
+        List<AIContent> promptContents = [new TextContent(queryXml.ToString())];
+        promptContents.AddRange(attachments.Contents);
+        aiMessages.Add(new ChatMessage(ChatRole.User, promptContents));
 
         // Defensive: command modules set the scope before calling in, so this normally no-ops.
         interactionConfiguration.SetScope(
@@ -325,10 +346,34 @@ public class AiCommandHandler(
     internal readonly record struct AttachmentMaterializationResult(
         int OmittedCount, int OversizedCount, long MaxUploadSize, int MaxAttachments);
 
+    /// <summary>
+    /// The images of one message, for the assistant to see directly. Chosen by the declared
+    /// content type: the sniffed bytes are the authority later, this only avoids shipping
+    /// obviously non-image attachments.
+    /// </summary>
+    internal static IReadOnlyList<TriggeringImage> ImageAttachments(RestMessage? message)
+    {
+        if (message is null || message.Attachments.IsNullOrEmpty())
+            return [];
+
+        return message.Attachments
+            .Where(attachment => attachment.ContentType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) == true)
+            .Select(attachment => new TriggeringImage(attachment.FileName, attachment.Url.ToString()))
+            .ToList();
+    }
+
     private static XElement BuildSimpleHistoryElement(string username, string content)
     {
         return new XElement("message",
             new XAttribute("user", username),
             new XElement("content", content));
     }
+
+    private static XElement ImageNoteElement(string text) => new("image", text);
+    /// <summary>
+    /// The notes are text the model must read before it decides an attachment is missing or a
+    /// GIF is a still: they ride the same envelope as the prompt.
+    /// </summary>
+    private static XElement BuildImageNotes(IEnumerable<string> notes) =>
+        new("image_notes", notes.Select(note => new XElement("note", note)));
 }

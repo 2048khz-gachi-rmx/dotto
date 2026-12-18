@@ -6,6 +6,7 @@ import os
 import pathlib
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -491,6 +492,190 @@ class CompressEndpointTests(ServerTestBase):
         self.assertEqual(status, 200)
         # Cleanup runs as the response finishes, just after the last body
         # chunk reaches the client.
+        for _ in range(100):
+            if not os.listdir(worker._tmp_dir()):
+                break
+            time.sleep(0.02)
+        self.assertEqual(os.listdir(worker._tmp_dir()), [])
+        with worker._ACTIVE_SCRATCH_LOCK:
+            self.assertEqual(worker._ACTIVE_SCRATCH, set())
+
+
+class ImageArgumentsTests(unittest.TestCase):
+    def test_scale_filter_only_shrinks(self):
+        args = worker._scale_filter(1024)
+        self.assertIn("min(iw,1024)", args)
+        self.assertIn("force_original_aspect_ratio=decrease", args)
+
+
+@unittest.skipUnless(shutil.which(worker.FFMPEG_BIN) and shutil.which(worker.FFPROBE_BIN),
+                     "needs a real ffmpeg/ffprobe")
+class ImageFfmpegTests(unittest.TestCase):
+    """The filters and flags themselves, run for real. CI has no ffmpeg, so these skip there."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="media-worker-image-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def _generate(self, name, source, **kwargs):
+        path = os.path.join(self.tmp, name)
+        argv = [worker.FFMPEG_BIN, "-v", "error", "-y", "-f", "lavfi", "-i", source]
+        for key, value in kwargs.items():
+            argv += [f"-{key}", str(value)]
+        argv.append(path)
+        subprocess.run(argv, check=True)
+        return path
+
+    def test_probe_reports_animation_and_frames(self):
+        first, second = 1, 2
+        gif = self._generate("anim.gif", "testsrc=size=48x32:rate=5", t=first)
+
+        width, height, frames = asyncio.run(
+            worker.probe_image(gif, time.monotonic() + worker.IMAGE_TIMEOUT))
+
+        self.assertEqual((width, height), (48, 32))
+        self.assertGreater(frames, 2, "an animated GIF must report more than one frame")
+
+    def test_normalize_scales_down_to_the_box(self):
+        png = self._generate("big.png", "testsrc=size=1200x900:rate=1", frames=1)
+        output = os.path.join(self.tmp, "out.png")
+
+        asyncio.run(worker.run_image_normalize(png, output, 512, "png"))
+
+        width, height, _frames = asyncio.run(
+            worker.probe_image(output, time.monotonic() + worker.IMAGE_TIMEOUT))
+        self.assertEqual(width, 512)
+        self.assertEqual(height, 384)
+
+    def test_normalize_takes_only_the_first_frame_of_an_animation(self):
+        gif = self._generate("anim.gif", "testsrc=size=64x64:rate=5", t=1)
+        output = os.path.join(self.tmp, "frame.png")
+
+        asyncio.run(worker.run_image_normalize(gif, output, 2048, "png"))
+
+        _w, _h, frames = asyncio.run(
+            worker.probe_image(output, time.monotonic() + worker.IMAGE_TIMEOUT))
+        self.assertEqual(frames, 1)
+
+    def test_normalize_never_upscales(self):
+        small = self._generate("small.png", "testsrc=size=40x30:rate=1", frames=1)
+        output = os.path.join(self.tmp, "small-out.png")
+
+        asyncio.run(worker.run_image_normalize(small, output, 2048, "png"))
+
+        width, height, _frames = asyncio.run(
+            worker.probe_image(output, time.monotonic() + worker.IMAGE_TIMEOUT))
+        self.assertEqual((width, height), (40, 30))
+
+
+def _png(width: int, height: int) -> bytes:
+    """A PNG at the given header dimensions and one colour; the handler only needs real bytes."""
+    import struct
+    import zlib
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        return (struct.pack(">I", len(payload)) + tag + payload
+                + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\x00\x00\x00\x00" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+class ImageNormalizeEndpointTests(ServerTestBase):
+    @staticmethod
+    def fake_normalize(input_path, output_path, max_dimension, fmt, **_kwargs):
+        with open(output_path, "wb") as sink:
+            sink.write(b"still")
+
+    def test_streams_the_normalized_image_with_animation_headers(self):
+        calls = {}
+
+        async def fake_probe(input_path, deadline, slot_held=False):
+            calls["probed"] = True
+            return 64, 32, 12
+
+        with mock.patch.object(worker, "probe_image", side_effect=fake_probe), \
+                mock.patch.object(worker, "run_image_normalize", side_effect=self.fake_normalize):
+            status, data, headers = self.request(
+                "PUT", "/image/normalize?max_dimension=800&format=png&animated=1",
+                body=_png(4, 2),
+                headers={"Content-Type": "application/octet-stream"})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b"still")
+        self.assertTrue(calls["probed"])
+        self.assertEqual(headers["x-animated"], "1")
+        self.assertEqual(headers["x-frames"], "12")
+        self.assertEqual(headers["x-width"], "64")
+        self.assertEqual(headers["x-height"], "32")
+        self.assertEqual(headers["x-extension"], "png")
+
+    def test_animated_flag_survives_a_failed_frame_count(self):
+        async def fake_probe(input_path, deadline, slot_held=False):
+            return 64, 64, 0
+
+        with mock.patch.object(worker, "probe_image", side_effect=fake_probe), \
+                mock.patch.object(worker, "run_image_normalize", side_effect=self.fake_normalize):
+            status, _data, headers = self.request(
+                "PUT", "/image/normalize?animated=1", body=b"input")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["x-animated"], "1")
+        self.assertEqual(headers["x-frames"], "")
+
+    def test_still_image_reports_not_animated(self):
+        async def fake_probe(input_path, deadline, slot_held=False):
+            return 10, 10, 1
+
+        with mock.patch.object(worker, "probe_image", side_effect=fake_probe), \
+                mock.patch.object(worker, "run_image_normalize", side_effect=self.fake_normalize):
+            status, _data, headers = self.request(
+                "PUT", "/image/normalize?format=jpeg", body=_png(2, 2))
+
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["x-animated"], "0")
+        self.assertEqual(headers["x-extension"], "jpg")
+
+    def test_missing_content_length_is_rejected(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        try:
+            connection.putrequest("PUT", "/image/normalize")
+            connection.putheader("Transfer-Encoding", "chunked")
+            connection.endheaders()
+            response = connection.getresponse()
+            self.assertEqual(response.status, 411)
+            response.read()
+        finally:
+            connection.close()
+
+    def test_oversized_body_is_rejected_before_spooling(self):
+        real = worker.MAX_IMAGE_BYTES
+        worker.MAX_IMAGE_BYTES = 4
+        try:
+            status, data, _headers = self.request(
+                "PUT", "/image/normalize", body=b"waytoolarge")
+        finally:
+            worker.MAX_IMAGE_BYTES = real
+
+        self.assertEqual(status, 413)
+        self.assertIn(b"image limit", data)
+
+    def test_unknown_format_is_rejected(self):
+        status, _data, _headers = self.request(
+            "PUT", "/image/normalize?format=webp", body=b"x")
+        self.assertEqual(status, 400)
+
+    def test_scratch_is_cleaned_up_after_streaming(self):
+        async def fake_probe(input_path, deadline, slot_held=False):
+            return 1, 1, 1
+
+        with mock.patch.object(worker, "probe_image", side_effect=fake_probe), \
+                mock.patch.object(worker, "run_image_normalize", side_effect=self.fake_normalize):
+            status, _data, _headers = self.request("PUT", "/image/normalize", body=b"input")
+
+        self.assertEqual(status, 200)
         for _ in range(100):
             if not os.listdir(worker._tmp_dir()):
                 break
