@@ -63,8 +63,8 @@ yt-dlp choose (its own fallback is MKV).
 ```bash
 # in the repo root
 python3 -m venv .venv
-.venv/bin/pip install --require-hashes -r media-worker/requirements.txt
-.venv/bin/python media-worker/server.py
+.venv/bin/pip install --require-hashes -r src/media-worker/requirements.txt
+.venv/bin/python src/media-worker/server.py
 ```
 
 Then, for the bot:
@@ -81,8 +81,8 @@ applies the internet-only egress rules to that bridge before the worker starts.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install --require-hashes -r media-worker/requirements.txt
-.venv/bin/python -m unittest discover -s media-worker/tests -v
+.venv/bin/pip install --require-hashes -r src/media-worker/requirements.txt
+.venv/bin/python -m unittest discover -s src/media-worker/tests -v
 ```
 
 The tests start a real uvicorn server on a loopback port, use fake

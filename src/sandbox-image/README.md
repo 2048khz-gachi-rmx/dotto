@@ -1,7 +1,7 @@
 # Sandbox Image
 
 ```bash
-docker build -t dotto-sandbox:latest Dotto.Ai/sandbox-image
+docker build -t dotto-sandbox:latest src/sandbox-image
 ```
 
 The API uses TCP in development or a Unix socket in production; the HTTP contract is identical.

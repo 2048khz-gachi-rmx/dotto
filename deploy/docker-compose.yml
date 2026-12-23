@@ -22,7 +22,7 @@ services:
     container_name: dotto_sandbox_build
     image: dotto-sandbox:latest
     build:
-      context: ../Dotto.Ai/sandbox-image
+      context: ../../src/sandbox-image
       dockerfile: Dockerfile
 
   # Docker API proxy; dev: set DOCKER_HOST=tcp://localhost:2375.
@@ -50,7 +50,7 @@ services:
     container_name: dotto_media_worker
     image: dotto-media-worker:latest
     build:
-      context: ../media-worker
+      context: ../../src/media-worker
       dockerfile: Dockerfile
     read_only: true
     init: true
@@ -65,7 +65,7 @@ services:
       MEDIA_WORK_ROOT: /work
       MEDIA_COOKIES_FILE: /app/resources/ytdlp-cookies.txt
     volumes:
-      - ../dotto_resources:/app/resources
+      - ../../dotto_resources:/app/resources
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped

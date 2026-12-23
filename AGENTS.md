@@ -4,7 +4,7 @@ A .NET 10 Discord bot that downloads media from URLs and posts it to Discord. Us
 
 ## Architecture
 
-Layered architecture with projects in `Dotto.sln`:
+Layered architecture with projects in `src/Dotto/Dotto.sln` (plus standalone services under `src/` and deployment assets under `deploy/`):
 
 ```
 Dotto.Bot (entry point)
@@ -34,7 +34,7 @@ Dotto.Bot (entry point)
 | **Dotto.FileUpload** | S3 upload via `S3UploadService`. Optional — skipped if `Minio.BaseUrl` is null. |
 | **Dotto.Ffmpeg.Contracts** | Pure interfaces: `IVideoCompressorStrategy`, `CompressionResult`, `CompressionMethod`, `CompressionOptions`. |
 | **Dotto.Ffmpeg** | `WorkerCompressionStrategy` (delegates to the media worker); no in-process ffmpeg. |
-| **Dotto.MediaWorker** | `MediaWorkerClient`, settings and DTOs for the private worker API. Bot-side only; the Python worker lives in `media-worker/`. |
+| **Dotto.MediaWorker** | `MediaWorkerClient`, settings and DTOs for the private worker API. Bot-side only; the Python worker lives in `src/media-worker/`. |
 | **Dotto.Tests** | NUnit + NSubstitute + Shouldly + Testcontainers (PostgreSQL). |
 
 ### Bootstrap Sequence (`Startup.cs`)

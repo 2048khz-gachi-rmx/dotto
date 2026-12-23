@@ -67,7 +67,7 @@ Worker tuning (defaults shown):
 ```
 
 If the worker is unreachable, download and compression commands fail with a
-service-unavailable error; there is no local fallback. See `media-worker/README.md` for the
+service-unavailable error; there is no local fallback. See `src/media-worker/README.md` for the
 HTTP API, environment variables, and containment checks.
 
 ### Optional: S3 overflow storage
@@ -178,10 +178,10 @@ docker compose --profile sandbox up -d
 ## Developing
 Want to set up the project locally?
 You'll find a Docker Compose file with auxiliary services (PostgreSQL and a
-locally built sandbox image) ready to go in the `.docker/` folder.
+locally built sandbox image) ready to go in the `deploy/` folder.
 You'll probably also want to set up user secrets:
 ```sh
-cd Dotto.Bot # need to be in the project to set user secrets
+cd src/Dotto/Dotto.Bot # need to be in the project to set user secrets
 
 dotnet user-secrets set "Discord:Token" "YOURTOKENHERE"
 

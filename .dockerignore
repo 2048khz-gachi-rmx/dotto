@@ -9,7 +9,6 @@
 .vs
 .vscode
 .idea
-.docker
+deploy
 docker-compose.yml
-Dockerfile
 Dockerfile.*

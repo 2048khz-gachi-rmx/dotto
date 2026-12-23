@@ -3,19 +3,19 @@ WORKDIR /Dotto.Bot
 
 # Copy just the project files and restore first. This layer is only invalidated
 # when a .csproj changes, so the (slow) restore stays cached across builds.
-COPY Dotto.Ai/Dotto.Ai.csproj                                     Dotto.Ai/
-COPY Dotto.Domain/Dotto.Domain.csproj                             Dotto.Domain/
-COPY Dotto.Application/Dotto.Application.csproj                     Dotto.Application/
-COPY Dotto.Bot/Dotto.Bot.csproj                                     Dotto.Bot/
-COPY Dotto.Common/Dotto.Common.csproj                               Dotto.Common/
-COPY Dotto.Database/Dotto.Database.csproj                           Dotto.Database/
-COPY Dotto.Discord/Dotto.Discord.csproj                             Dotto.Discord/
-COPY Dotto.Downloader/Dotto.Downloader.csproj                       Dotto.Downloader/
-COPY Dotto.Downloader.Contracts/Dotto.Downloader.Contracts.csproj   Dotto.Downloader.Contracts/
-COPY Dotto.Ffmpeg/Dotto.Ffmpeg.csproj                               Dotto.Ffmpeg/
-COPY Dotto.Ffmpeg.Contracts/Dotto.Ffmpeg.Contracts.csproj           Dotto.Ffmpeg.Contracts/
-COPY Dotto.FileUpload/Dotto.FileUpload.csproj                       Dotto.FileUpload/
-COPY Dotto.MediaWorker/Dotto.MediaWorker.csproj                     Dotto.MediaWorker/
+COPY src/Dotto/Dotto.Ai/Dotto.Ai.csproj                                     Dotto.Ai/
+COPY src/Dotto/Dotto.Domain/Dotto.Domain.csproj                             Dotto.Domain/
+COPY src/Dotto/Dotto.Application/Dotto.Application.csproj                     Dotto.Application/
+COPY src/Dotto/Dotto.Bot/Dotto.Bot.csproj                                     Dotto.Bot/
+COPY src/Dotto/Dotto.Common/Dotto.Common.csproj                               Dotto.Common/
+COPY src/Dotto/Dotto.Database/Dotto.Database.csproj                           Dotto.Database/
+COPY src/Dotto/Dotto.Discord/Dotto.Discord.csproj                             Dotto.Discord/
+COPY src/Dotto/Dotto.Downloader/Dotto.Downloader.csproj                       Dotto.Downloader/
+COPY src/Dotto/Dotto.Downloader.Contracts/Dotto.Downloader.Contracts.csproj   Dotto.Downloader.Contracts/
+COPY src/Dotto/Dotto.Ffmpeg/Dotto.Ffmpeg.csproj                               Dotto.Ffmpeg/
+COPY src/Dotto/Dotto.Ffmpeg.Contracts/Dotto.Ffmpeg.Contracts.csproj           Dotto.Ffmpeg.Contracts/
+COPY src/Dotto/Dotto.FileUpload/Dotto.FileUpload.csproj                       Dotto.FileUpload/
+COPY src/Dotto/Dotto.MediaWorker/Dotto.MediaWorker.csproj                     Dotto.MediaWorker/
 
 # Restore here, leaving the packages inside the image layer so they come back
 # with it on a layer-cache hit. Only the bot's graph is restored (not the test
@@ -24,7 +24,7 @@ COPY Dotto.MediaWorker/Dotto.MediaWorker.csproj                     Dotto.MediaW
 RUN dotnet restore Dotto.Bot/Dotto.Bot.csproj -p:EfTools=false
 
 # Copy everything else (only rebuilds when source actually changes).
-COPY . ./
+COPY src/Dotto/ ./
 
 # Build and publish a release, skipping the restore we already did.
 # Publish the Bot (exe) project: it pulls in every runtime dependency but leaves

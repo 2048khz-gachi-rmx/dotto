@@ -36,7 +36,8 @@ group "default" {
 target "bot" {
   inherits = ["defaults"]
 
-  context = "."
+  context    = "."
+  dockerfile = "src/Dotto/Dockerfile"
   tags    = ["${REGISTRY}/dotto:${TAG}"]
 
   cache-from = ["type=gha,scope=bot"]
@@ -49,7 +50,7 @@ target "bot" {
 target "media-worker" {
   inherits = ["defaults"]
 
-  context = "media-worker"
+  context = "src/media-worker"
   tags    = ["${REGISTRY}/dotto-media-worker:${TAG}"]
 
   cache-from = ["type=gha,scope=media-worker"]
@@ -59,7 +60,7 @@ target "media-worker" {
 target "sandbox" {
   inherits = ["defaults"]
 
-  context = "Dotto.Ai/sandbox-image"
+  context = "src/sandbox-image"
   tags    = ["${REGISTRY}/dotto-sandbox:${TAG}"]
 
   cache-from = ["type=gha,scope=sandbox"]
@@ -71,7 +72,7 @@ target "sandbox" {
 target "sandbox-firewall" {
   inherits = ["defaults"]
 
-  context    = ".docker"
+  context    = "deploy"
   dockerfile = "sandbox-egress/Dockerfile"
   tags       = ["${REGISTRY}/dotto-sandbox-firewall:${TAG}"]
 }
@@ -79,7 +80,7 @@ target "sandbox-firewall" {
 target "socket-protector" {
   inherits = ["defaults"]
 
-  context    = ".docker"
+  context    = "deploy"
   dockerfile = "socket-protector/Dockerfile"
   tags       = ["${REGISTRY}/dotto-socket-protector:${TAG}"]
 }
