@@ -113,13 +113,11 @@ public sealed record LoadedImage(
 /// The images one invocation may still load, and the ones waiting to be appended to the run.
 /// <para>
 /// Scoped, one per invocation. The budget is shared with the triggering message's attachments, so
-/// four attachments plus four tool calls cannot put eight images in front of the model, and a
-/// source read twice (the same URL, the same sandbox path) is delivered once.
+/// four attachments plus four tool calls cannot put eight images in front of the model.
 /// </para>
 /// </summary>
 public sealed class ImageInbox(int limit)
 {
-    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
     private readonly List<LoadedImage> _pending = [];
 
     /// <summary>Images this invocation may still take, triggering attachments included.</summary>
@@ -129,39 +127,28 @@ public sealed class ImageInbox(int limit)
 
     public IReadOnlyList<LoadedImage> Pending => _pending;
 
-    /// <summary>Claims one image of the budget. A source already claimed is refused here.</summary>
-    /// <param name="sourceKey">Normalized URL or sandbox path identifying the source.</param>
+    /// <summary>Claims one image of the budget.</summary>
     /// <param name="reason">Why the claim failed, when it did.</param>
-    public bool TryReserve(string sourceKey, out string? reason)
+    public bool TryReserve(out string? reason)
     {
-        if (_seen.Contains(sourceKey))
-        {
-            reason = $"`{sourceKey}` has already been loaded this turn";
-            return false;
-        }
-
         if (Remaining <= 0)
         {
             reason = $"this run's limit of {Limit} images has been reached";
             return false;
         }
 
-        _seen.Add(sourceKey);
         Remaining--;
         reason = null;
         return true;
     }
 
-    /// <summary>Whether this source was already loaded in this invocation.</summary>
-    public bool HasLoaded(string sourceKey) => _seen.Contains(sourceKey);
-
     /// <summary>
-    /// Releases a claim for a source that turned out to be unloadable, so a failed attempt does
+    /// Releases a claim for an image that turned out to be unloadable, so a failed attempt does
     /// not spend the budget or block a retry.
     /// </summary>
-    public void Release(string sourceKey)
+    public void Release()
     {
-        if (_seen.Remove(sourceKey))
+        if (Remaining < Limit)
             Remaining++;
     }
 
@@ -215,8 +202,8 @@ public static class ImageMessages
 /// The one path bytes take into a run: sniff, judge from the header, normalize only when the bytes
 /// cannot be sent as they are, and hand back content plus the note the model needs.
 /// <para>
-/// Stateless, so it is a singleton: the per-run budget and deduplication live in
-/// <see cref="ImageInbox"/>, and every decode happens in the media worker, never here.
+/// Stateless, so it is a singleton: the per-run budget lives in <see cref="ImageInbox"/>,
+/// and every decode happens in the media worker, never here.
 /// </para>
 /// </summary>
 public sealed class ImagePipeline(

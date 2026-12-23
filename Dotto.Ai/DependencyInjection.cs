@@ -81,8 +81,8 @@ public static class DependencyInjection
 
         services.AddSingleton(provider => provider.GetRequiredService<IOptions<ImageOptions>>().Value);
 
-        // Stateless, with one pooled connection handler each: the per-run budget and dedupe
-        // belong to the scoped inbox.
+        // Stateless, with one pooled connection handler each: the per-run budget belongs to the
+        // scoped inbox.
         services.AddSingleton<ImagePipeline>();
         services.AddSingleton<HttpImageFetcher>();
 

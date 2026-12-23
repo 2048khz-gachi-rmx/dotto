@@ -7,8 +7,7 @@ using Shouldly;
 namespace Dotto.Tests.UnitTests.Ai;
 
 /// <summary>
-/// The image inbox: one budget for the whole invocation, one copy per source, and images that
-/// leave it exactly once.
+/// The image inbox: one budget for the whole invocation and images that leave it exactly once.
 /// </summary>
 public class ImageInboxTests
 {
@@ -25,35 +24,34 @@ public class ImageInboxTests
     {
         var inbox = new ImageInbox(2);
 
-        inbox.TryReserve("a", out _).ShouldBeTrue();
+        inbox.TryReserve(out _).ShouldBeTrue();
         inbox.Remaining.ShouldBe(1);
-        inbox.TryReserve("b", out _).ShouldBeTrue();
+        inbox.TryReserve(out _).ShouldBeTrue();
         inbox.Remaining.ShouldBe(0);
-        inbox.TryReserve("c", out var reason).ShouldBeFalse();
+        inbox.TryReserve(out var reason).ShouldBeFalse();
         inbox.Remaining.ShouldBe(0);
         reason.ShouldNotBeNull().ShouldContain("limit");
     }
 
     [Test]
-    public void SameSourceTwice_IsRefused()
+    public void Release_ReturnsTheBudget()
     {
-        var inbox = new ImageInbox(4);
-        inbox.TryReserve("https://cdn/x.png", out _).ShouldBeTrue();
+        var inbox = new ImageInbox(1);
+        inbox.TryReserve(out _).ShouldBeTrue();
 
-        inbox.TryReserve("https://cdn/x.png", out var reason).ShouldBeFalse();
-        reason.ShouldNotBeNull().ShouldContain("already been loaded");        inbox.Remaining.ShouldBe(3);
+        inbox.Release();
+
+        inbox.Remaining.ShouldBe(1);
+        inbox.TryReserve(out _).ShouldBeTrue();
     }
 
     [Test]
-    public void Release_ReturnsTheBudgetAndTheSource()
+    public void Release_DoesNotExceedTheLimit()
     {
-        var inbox = new ImageInbox(1);
-        inbox.TryReserve("a", out _).ShouldBeTrue();
+        var inbox = new ImageInbox(2);
+        inbox.Release();
 
-        inbox.Release("a");
-
-        inbox.Remaining.ShouldBe(1);
-        inbox.TryReserve("a", out _).ShouldBeTrue();
+        inbox.Remaining.ShouldBe(2);
     }
 
     [Test]

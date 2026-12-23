@@ -80,7 +80,7 @@ The system SHALL enforce configurable limits under `Ai:Images` for maximum input
 
 Images SHALL be passed through unchanged when they are within every limit and are not animated. Images exceeding the dimension limit SHALL be downscaled/re-encoded by the media worker, never in the bot process; when the worker is unavailable the load SHALL fail rather than send unnormalized bytes.
 
-Animated images SHALL always be reduced to a single still (the first frame) and SHALL be reported to the model as animated with their frame count. Re-reading the same URL or sandbox path within one invocation SHALL NOT duplicate the image.
+Animated images SHALL always be reduced to a single still (the first frame) and SHALL be reported to the model as animated with their frame count.
 
 #### Scenario: Large-dimension image is normalized
 
@@ -106,11 +106,6 @@ Animated images SHALL always be reduced to a single still (the first frame) and 
 
 - **WHEN** an image needs normalization but the media worker does not answer
 - **THEN** the tool returns a descriptive error and passes no unnormalized bytes to the model
-
-#### Scenario: Duplicate read is deduplicated
-
-- **WHEN** the model calls `ReadImageFromSandbox` twice with the same path in one invocation
-- **THEN** the second call returns a confirmation without adding a second copy of the image
 
 #### Scenario: Invocation image budget exceeded
 

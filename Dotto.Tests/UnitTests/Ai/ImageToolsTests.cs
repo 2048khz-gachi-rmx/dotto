@@ -68,7 +68,7 @@ public class ImageToolsTests
     }
 
     [Test]
-    public async Task Url_ReadTwice_ConfirmsRatherThanFailsAndKeepsOneCopy()
+    public async Task Url_ReadTwice_LoadsAgain()
     {
         var inbox = new ImageInbox(4);
         var handler = new ImageHandler(ImageProbeTests.Png(10, 10));
@@ -78,21 +78,24 @@ public class ImageToolsTests
 
         var second = await tools.ReadImageFromUrl("https://cdn.example.com/cat.png", CancellationToken.None);
 
-        second.ShouldContain("already loaded");
-        inbox.Pending.Count.ShouldBe(1);
-        ((ImageHandler)handler).Requests.ShouldBe(1);
+        second.ShouldContain("cat.png");
+        inbox.Pending.Count.ShouldBe(2);
+        inbox.Remaining.ShouldBe(2);
+        ((ImageHandler)handler).Requests.ShouldBe(2);
     }
 
     [Test]
-    public async Task Sandbox_ReadTwice_ConfirmsAndKeepsOneCopy()
+    public async Task Sandbox_ReadTwice_LoadsAgain()
     {
-        var (inbox, tools, _) = SandboxTools(ImageProbeTests.Png(10, 10));
+        var (inbox, tools, container) = SandboxTools(ImageProbeTests.Png(10, 10));
 
         await tools.ReadImageFromSandbox("/work/a.png", CancellationToken.None);
         var second = await tools.ReadImageFromSandbox("/work/a.png", CancellationToken.None);
 
-        second.ShouldContain("already loaded");
-        inbox.Pending.Count.ShouldBe(1);
+        second.ShouldContain("a.png");
+        inbox.Pending.Count.ShouldBe(2);
+        inbox.Remaining.ShouldBe(2);
+        container.Reads.ShouldBe(2);
     }
 
     [Test]
@@ -236,6 +239,8 @@ public class ImageToolsTests
 
     private sealed class StubContainer(byte[]? content, long? announcedLength) : ISandboxContainer
     {
+        public int Reads { get; private set; }
+
         public string ContainerId => "stub";
         public SandboxEndpoint Endpoint { get; } = SandboxEndpoint.FromUri(new Uri("http://127.0.0.1:1"));
 
@@ -245,12 +250,15 @@ public class ImageToolsTests
             string command, string cwd = "", string timeout = "", CancellationToken ct = default) =>
             Task.FromResult(new SandboxExecuteResult(0, string.Empty, string.Empty));
 
-        public Task<SandboxFile> GetFileAsync(string sandboxPath, CancellationToken ct) =>
-            content is null
+        public Task<SandboxFile> GetFileAsync(string sandboxPath, CancellationToken ct)
+        {
+            Reads++;
+            return content is null
                 ? Task.FromException<SandboxFile>(new SandboxHttpException(404, "not found"))
                 : Task.FromResult(new SandboxFile(
                     new MemoryStream(content, writable: false),
                     announcedLength ?? content.Length));
+        }
 
         public Task<string> PutFileAsync(
             string sandboxPath, Stream content, long length, bool dedupe, CancellationToken ct) =>

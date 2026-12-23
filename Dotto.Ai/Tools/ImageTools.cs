@@ -33,14 +33,7 @@ public class ImageTools(
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw new ToolFailureException($"`{url}` is not an absolute URL.");
 
-        // Reading the same URL twice is a correction, not a mistake: the image is already in the
-        // conversation, so say so instead of failing or queuing a second copy.
-        if (inbox.HasLoaded(uri.AbsoluteUri))
-        {
-            return $"`{uri.Host}` was already loaded in this turn; you are looking at it already.";
-        }
-
-        if (!inbox.TryReserve(uri.AbsoluteUri, out var reason))
+        if (!inbox.TryReserve(out var reason))
             throw new ToolFailureException($"Not reading `{uri.Host}`: {reason}.");
 
         try
@@ -59,7 +52,7 @@ public class ImageTools(
         }
         catch (Exception exception) when (exception is ImageFetchException or ImageRejectedException)
         {
-            inbox.Release(uri.AbsoluteUri);
+            inbox.Release();
             throw new ToolFailureException(exception.Message);
         }
     }
@@ -80,10 +73,7 @@ public class ImageTools(
                 "and must not contain '..' or a NUL character.");
         }
 
-        if (inbox.HasLoaded(sandboxPath))
-            return $"`{sandboxPath}` was already loaded in this turn; you are looking at it already.";
-
-        if (!inbox.TryReserve(sandboxPath, out var reason))
+        if (!inbox.TryReserve(out var reason))
             throw new ToolFailureException($"Not reading `{sandboxPath}`: {reason}.");
 
         try
@@ -111,7 +101,7 @@ public class ImageTools(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // Nothing reached the run, so the attempt must not spend the budget or block a retry.
-            inbox.Release(sandboxPath);
+            inbox.Release();
             throw exception as ToolFailureException ?? new ToolFailureException(exception.Message);
         }
     }
@@ -195,7 +185,7 @@ public sealed class TriggeringImageLoader(ImageInbox inbox, HttpImageFetcher fet
                 continue;
             }
 
-            if (!inbox.TryReserve(uri.AbsoluteUri, out var reason))
+            if (!inbox.TryReserve(out var reason))
             {
                 notes.Add($"`{image.Label}` was not attached: {reason}.");
                 continue;
@@ -212,7 +202,7 @@ public sealed class TriggeringImageLoader(ImageInbox inbox, HttpImageFetcher fet
             }
             catch (Exception exception) when (exception is ImageFetchException or ImageRejectedException)
             {
-                inbox.Release(uri.AbsoluteUri);
+                inbox.Release();
                 notes.Add(exception.Message);
             }
         }
