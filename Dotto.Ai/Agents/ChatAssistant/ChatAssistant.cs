@@ -95,7 +95,7 @@ public class ChatAssistant(
 
         await ApplySystemPromptAsync(context, settings, options, cancellationToken);
 
-        var run = state.Run = BuildRun(context, state);
+        var run = state.Run = BuildRun(context, state, settings.ChatAssistant);
 
         var queue = new SteeringQueue();
         var steeringEnabled = settings.ChatAssistant.Steering.Enabled;
@@ -164,12 +164,16 @@ public class ChatAssistant(
         };
     }
 
-    private AgentRun BuildRun(ChatAssistantContext context, RunState state)
+    private AgentRun BuildRun(
+        ChatAssistantContext context, RunState state, ChatAssistantSettings settings)
     {
         var run = new AgentRun
         {
             Messages = [.. context.Messages],
-            Options = new ChatOptions()
+            Options = new ChatOptions
+            {
+                Reasoning = new ReasoningOptions { Effort = settings.ReasoningEffort }
+            }
         };
 
         run.Features.Set(state.Fork);

@@ -208,6 +208,7 @@ dotnet user-secrets set "Ai:AssistantModel" "deepseek/deepseek-v4-flash-0731" # 
 # dotnet user-secrets set "Ai:ChatAssistant:BaseUrl" "https://api.neuralwatt.com/v1"
 # dotnet user-secrets set "Ai:ChatAssistant:ApiKey" "YOUR_OTHER_API_KEY"
 # dotnet user-secrets set "Ai:ChatAssistant:Model" "mechaepstein"
+# dotnet user-secrets set "Ai:ChatAssistant:ReasoningEffort" "Medium"
 # dotnet user-secrets set "Ai:ChatAssistant:HistoryContextSize" "50"
 
 # Optional: AI sandbox settings (sandbox containers for LLM tool execution)

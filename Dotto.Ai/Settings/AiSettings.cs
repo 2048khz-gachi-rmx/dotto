@@ -1,5 +1,6 @@
 ﻿using System.ComponentModel.DataAnnotations;
 using Dotto.Ai.Prompts;
+using Microsoft.Extensions.AI;
 using Dotto.Common.Configuration;
 
 namespace Dotto.Ai.Settings;
@@ -151,6 +152,13 @@ public class ChatAssistantSettings
     /// Overrides <c>AiSettings.ApiKey</c> for this assistant.
     /// </summary>
     public string? ApiKey { get; set; }
+
+    /// <summary>
+    /// How much reasoning effort the model spends per request. Defaults to
+    /// <see cref="ReasoningEffort.Low"/>; <see cref="ReasoningEffort.None"/> turns it off.
+    /// Providers that do not support reasoning may ignore it.
+    /// </summary>
+    public ReasoningEffort ReasoningEffort { get; set; } = ReasoningEffort.Low;
 
     /// <summary>
     /// Number of recent channel messages to include as conversation history.

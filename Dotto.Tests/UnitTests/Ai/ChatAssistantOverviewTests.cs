@@ -266,11 +266,14 @@ public class ChatAssistantOverviewTests
     {
         public IList<AITool>? Tools { get; private set; }
 
+        public ReasoningEffort? ReasoningEffort { get; private set; }
+
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages, ChatOptions? options = null,
             CancellationToken cancellationToken = default)
         {
             Tools = options?.Tools;
+            ReasoningEffort = options?.Reasoning?.Effort;
             return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
         }
 
@@ -279,6 +282,7 @@ public class ChatAssistantOverviewTests
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
             Tools = options?.Tools;
+            ReasoningEffort = options?.Reasoning?.Effort;
             await Task.Yield();
             yield return new ChatResponseUpdate(ChatRole.Assistant, "ok");
         }

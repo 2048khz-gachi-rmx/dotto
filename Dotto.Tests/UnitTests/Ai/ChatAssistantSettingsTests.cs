@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Dotto.Ai.Settings;
+using Microsoft.Extensions.AI;
 using Shouldly;
 
 namespace Dotto.Tests.UnitTests.Ai;
@@ -16,6 +17,7 @@ public class ChatAssistantSettingsTests
 
         settings.MaxTurns.ShouldBe(20);
         settings.TranscriptTurns.ShouldBeNull();
+        settings.ReasoningEffort.ShouldBe(ReasoningEffort.Low);
     }
 
     [TestCase(nameof(ChatAssistantSettings.MaxTurns), 0)]

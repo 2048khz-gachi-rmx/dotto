@@ -145,6 +145,21 @@ public class AiSettingsResolutionTests
     }
 
     [Test]
+    public async Task ReasoningEffort_DefaultsToLow_AndCanBeOverridden()
+    {
+        var store = new FakeStore();
+        var configuration = Build(store);
+
+        var defaults = await configuration.GetAsync<AiSettings>(new InteractionScope(10, 20, 30));
+        defaults.ChatAssistant.ReasoningEffort.ShouldBe(Microsoft.Extensions.AI.ReasoningEffort.Low);
+
+        store.Rows.Add(Row(ConfigurationScope.Guild, 10, "ai:chatassistant:reasoningeffort", "High"));
+        var configuration2 = Build(store);
+        var overridden = await configuration2.GetAsync<AiSettings>(new InteractionScope(10, 20, 30));
+        overridden.ChatAssistant.ReasoningEffort.ShouldBe(Microsoft.Extensions.AI.ReasoningEffort.High);
+    }
+
+    [Test]
     public async Task SandboxIpcBasePath_DefaultsToThePlatformDirectory()
     {
         var configuration = Build(new FakeStore());
