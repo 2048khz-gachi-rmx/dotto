@@ -1,4 +1,5 @@
-FROM python:3.13-slim
+# Shared Python + non-free FFmpeg (ffmpeg/ffprobe) runtime from src/base-image.
+FROM base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # Basics an assistant reaches for: file inspection, process/connection view, archives, DNS and
 # connectivity probes, and a pager. Deliberately no compilers or heavy media suites.
@@ -17,10 +18,6 @@ RUN pip install --no-cache-dir \
         "matplotlib==3.11.2" "numpy==2.5.4" "pillow==13.0.0" \
     && find / -name '__pycache__' -prune -exec rm -rf {} + 2>/dev/null || true
 ENV MPLCONFIGDIR=/tmp/matplotlib
-
-ADD https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-x64 /usr/local/bin/ffmpeg
-ADD https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffprobe-linux-x64 /usr/local/bin/ffprobe
-RUN chmod a+rx /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 
 COPY dotto-exec /usr/local/bin/dotto-exec
 RUN chmod a+rx /usr/local/bin/dotto-exec

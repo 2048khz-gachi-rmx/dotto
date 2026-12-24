@@ -128,5 +128,5 @@ Tests use `TestDateTimeProvider` (mock) instead of real `DateTimeProvider`. Test
 - **`ChannelFlagPoller`** runs immediately on startup, then every 5 minutes via `PeriodicTimer`.
 - **`InitializeS3Uploader`** is fire-and-forget (`_ = host.InitializeS3Uploader()`).
 - **`appsettings.json`** uses section name `Minio` for S3 settings (not `S3`).
-- **Dockerfile** installs yt-dlp (Python), ffmpeg (static build from johnvansickle), and Deno at runtime.
+- **Dockerfiles**: `src/base-image` is the shared Python 3.13 + non-free FFmpeg runtime for `media-worker` and `sandbox-image` (consumed via bake/dev-compose named context `base`); `media-worker` adds yt-dlp and Deno.
 - **NetCord intents**: `GuildMessages | DirectMessages | MessageContent | GuildMessageTyping`.

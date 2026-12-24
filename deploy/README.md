@@ -10,6 +10,7 @@ docker compose up -d
 ```
 
 - **postgres** — listens on `localhost:5999`
+- **base-image** — builds `dotto-base:latest` (Python + non-free FFmpeg), used by the media-worker and sandbox builds
 - **media-worker** — builds `dotto-media-worker:latest`, listens on `localhost:8080`
 - **sandbox-image** — builds `dotto-sandbox:latest` locally and exits
 

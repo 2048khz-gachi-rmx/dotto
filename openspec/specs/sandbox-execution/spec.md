@@ -178,7 +178,7 @@ The sandbox SHALL have matplotlib, numpy and Pillow installed at pinned versions
 - **THEN** the image is written without error, so no font hunt is needed
 
 ### Requirement: Minimal dependencies
-The sandbox image SHALL install ffmpeg and ffprobe from a static release tarball, the shell utilities via apt (no third-party repositories), and only the charting trio via pip. No other pip packages SHALL be installed. The sandbox runs no Python server; Python exists in the image only as a userland tool for the assistant.
+The sandbox image SHALL inherit ffmpeg and ffprobe from the shared runtime base image (`src/base-image`, a non-free shared FFmpeg build), install the shell utilities via apt (no third-party repositories), and only the charting trio via pip. No other pip packages SHALL be installed. The sandbox runs no Python server; Python exists in the image only as a userland tool for the assistant.
 
 #### Scenario: Verify no extra pip packages
 - **WHEN** `pip list` runs in the container

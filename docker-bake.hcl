@@ -29,6 +29,17 @@ group "default" {
   targets = ["bot", "media-worker", "sandbox", "sandbox-firewall", "sandboxd"]
 }
 
+# Shared runtime for media-worker and sandbox: Python 3.13 plus the non-free
+# FFmpeg shared libraries. Not deployed on its own; both children inherit its
+# layers through the named build context `base` (contexts = target:base), so
+# those layers are stored once on disk instead of duplicated per image.
+target "base" {
+  inherits = ["defaults"]
+
+  context = "src/base-image"
+  tags    = ["${REGISTRY}/dotto-base:${TAG}"]
+}
+
 # The bot. Its Dockerfile builds in a separate SDK stage, so `mode=max` would
 # export that whole stage - including `COPY . ./` and `dotnet publish`, which
 # change on every commit - to the actions cache on every push. That cost ~90s
@@ -44,14 +55,15 @@ target "bot" {
   cache-to   = ["type=gha,scope=bot,mode=min,ignore-error=true"]
 }
 
-# All yt-dlp / ffmpeg execution. Starlette/uvicorn ASGI server plus static
-# media tools; rebuilt when server.py, worker.py, requirements.txt or the
-# Dockerfile changes.
+# All yt-dlp / ffmpeg execution. Starlette/uvicorn ASGI server plus media tools
+# from the shared `base` target; rebuilt when server.py, worker.py,
+# requirements.txt or the Dockerfile changes.
 target "media-worker" {
   inherits = ["defaults"]
 
-  context = "src/media-worker"
-  tags    = ["${REGISTRY}/dotto-media-worker:${TAG}"]
+  context  = "src/media-worker"
+  contexts = { base = "target:base" }
+  tags     = ["${REGISTRY}/dotto-media-worker:${TAG}"]
 
   cache-from = ["type=gha,scope=media-worker"]
   cache-to   = ["type=gha,scope=media-worker,mode=min,ignore-error=true"]
@@ -60,8 +72,9 @@ target "media-worker" {
 target "sandbox" {
   inherits = ["defaults"]
 
-  context = "src/sandbox-image"
-  tags    = ["${REGISTRY}/dotto-sandbox:${TAG}"]
+  context  = "src/sandbox-image"
+  contexts = { base = "target:base" }
+  tags     = ["${REGISTRY}/dotto-sandbox:${TAG}"]
 
   cache-from = ["type=gha,scope=sandbox"]
   cache-to   = ["type=gha,scope=sandbox,mode=min,ignore-error=true"]

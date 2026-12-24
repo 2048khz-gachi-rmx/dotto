@@ -17,13 +17,29 @@ services:
       - postgres
     restart: unless-stopped
 
+  # Builds dotto-base:latest locally; media-worker and sandbox inherit it.
+  base-image:
+    container_name: dotto_base_build
+    image: dotto-base:latest
+    build:
+      context: ../src/base-image
+      dockerfile: Dockerfile
+    command: ["true"]
+    networks:
+      - sandbox
+
   # Builds dotto-sandbox:latest locally.
   sandbox-image:
     container_name: dotto_sandbox_build
     image: dotto-sandbox:latest
     build:
-      context: ../../src/sandbox-image
+      context: ../src/sandbox-image
       dockerfile: Dockerfile
+      additional_contexts:
+        base: service:base-image
+    depends_on:
+      base-image:
+        condition: service_completed_successfully
     networks:
       - sandbox
 
@@ -33,7 +49,7 @@ services:
     container_name: dotto_sandboxd
     image: dotto-sandboxd:latest
     build:
-      context: ../../src/sandboxd
+      context: ../src/sandboxd
       dockerfile: Dockerfile
     read_only: true
     cap_drop:
@@ -64,8 +80,13 @@ services:
     container_name: dotto_media_worker
     image: dotto-media-worker:latest
     build:
-      context: ../../src/media-worker
+      context: ../src/media-worker
       dockerfile: Dockerfile
+      additional_contexts:
+        base: service:base-image
+    depends_on:
+      base-image:
+        condition: service_completed_successfully
     read_only: true
     init: true
     cap_drop:
@@ -79,7 +100,7 @@ services:
       MEDIA_WORK_ROOT: /work
       MEDIA_COOKIES_FILE: /app/resources/ytdlp-cookies.txt
     volumes:
-      - ../../dotto_resources:/app/resources
+      - ../dotto_resources:/app/resources
     ports:
       - "127.0.0.1:8080:8080"
     restart: unless-stopped

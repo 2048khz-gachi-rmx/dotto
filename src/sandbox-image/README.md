@@ -1,7 +1,7 @@
 # Sandbox Image
 
 ```bash
-docker build -t dotto-sandbox:latest src/sandbox-image
+docker buildx bake -f docker-bake.hcl sandbox --set '*.output=type=docker'
 ```
 
 The image has no control plane. `sandboxd` starts the container with
@@ -35,12 +35,13 @@ enforced by sandboxd, not inside the container.
 
 ## Contents
 
-`python:3.13-slim`, static ffmpeg/ffprobe, and a Debian userland (`bash`,
-coreutils, grep/sed/awk, find, tar, curl, jq, wget, git, file, less, tree, bc,
-ps, lsof, time, xxd, zip/unzip/xz/zstd, dig, ping, nc, ip/ss, whois, openssl,
-python3 + pip). `ripgrep` is included because the session overviews under
-`/storage/.dotto/sessions/` are meant to be searched. Charting: pinned matplotlib
-(Agg), numpy, Pillow, DejaVu fonts; `MPLCONFIGDIR=/tmp/matplotlib`.
+`python:3.13-slim`, shared non-free ffmpeg/ffprobe from `src/base-image`, and a
+Debian userland (`bash`, coreutils, grep/sed/awk, find, tar, curl, jq, wget,
+git, file, less, tree, bc, ps, lsof, time, xxd, zip/unzip/xz/zstd, dig, ping,
+nc, ip/ss, whois, openssl, python3 + pip). `ripgrep` is included because the
+session overviews under `/storage/.dotto/sessions/` are meant to be searched.
+Charting: pinned matplotlib (Agg), numpy, Pillow, DejaVu fonts;
+`MPLCONFIGDIR=/tmp/matplotlib`.
 
 No compilers, ImageMagick, media suites beyond ffmpeg, or sudo. Runs as an
 unprivileged user with a read-only root filesystem.
