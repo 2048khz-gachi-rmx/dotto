@@ -8,6 +8,7 @@ RUN go build -trimpath -ldflags='-s -w' -o /out/sandboxd ./cmd/sandboxd
 
 FROM scratch
 COPY --from=build /out/sandboxd /sandboxd
-USER 65534:65534
+# Runs as root (still no capabilities via compose cap_drop: ALL): it must open the
+# root:docker 0660 Docker socket and provision the root-owned storage bind mount.
 EXPOSE 8080
 ENTRYPOINT ["/sandboxd"]
