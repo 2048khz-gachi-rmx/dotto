@@ -1,11 +1,9 @@
-using System.Net;
+using System.Diagnostics;
 using System.Text;
-using System.Text.Unicode;
 using System.Text.Json;
-using Docker.DotNet;
-using Docker.DotNet.Models;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
+using Dotto.Tests.Mocks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Shouldly;
@@ -13,9 +11,9 @@ using Shouldly;
 namespace Dotto.Tests.IntegrationTests.Ai;
 
 /// <summary>
-/// Integration tests for the sandbox container lifecycle. These spin up a real
-/// container via the Docker API (Podman is compatible). Requires the
-/// dotto-sandbox:latest image to be built and a running container runtime.
+/// Integration tests for the sandbox lifecycle. These talk to a running sandboxd
+/// sidecar (deploy/docker-compose.yml publishes it on 127.0.0.1:8081) and require
+/// the dotto-sandbox:latest image to be built.
 ///
 /// Marked [Explicit] so they don't run in CI — run manually with:
 ///   dotnet test --filter "FullyQualifiedName~SandboxIntegrationTests"
@@ -26,29 +24,13 @@ namespace Dotto.Tests.IntegrationTests.Ai;
 public class SandboxIntegrationTests
 {
     private const string SandboxImage = "dotto-sandbox:latest";
-    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
-
+    private const string DaemonUrl = "http://127.0.0.1:8081";
     private static bool IsRuntimeAvailable()
     {
         try
         {
-            var client = new DockerClientBuilder().Build();
-            client.System.GetSystemInfoAsync().GetAwaiter().GetResult();
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool IsImagePresent()
-    {
-        try
-        {
-            var client = new DockerClientBuilder().Build();
-            var images = client.Images.ListImagesAsync(new ImagesListParameters()).GetAwaiter().GetResult();
-            return images.Any(i => i.RepoTags?.Any(t => t.Contains("dotto-sandbox")) == true);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            return http.GetAsync(DaemonUrl + "/healthz").GetAwaiter().GetResult().IsSuccessStatusCode;
         }
         catch
         {
@@ -60,41 +42,13 @@ public class SandboxIntegrationTests
     {
         var opts = options ?? new SandboxOptions
         {
-            ImageTag = SandboxImage,
-            ContainerStartTimeout = StartTimeout,
-            WallClockTimeout = TimeSpan.FromMinutes(15),
+            DaemonUrl = DaemonUrl,
+            ContainerStartTimeout = TimeSpan.FromSeconds(60),
             StorageBasePath = Path.Combine(Path.GetTempPath(), "dotto-sandbox-it-" + Guid.NewGuid().ToString("N")),
-            WorkTmpfsMb = 256,
-            CpuCount = 1.0,
-            MemoryMb = 512,
-            // The explicit suite runs on whatever daemon the developer has; gVisor
-            // (the shipped default) is not registered everywhere.
-            UseGVisorRuntime = false,
         };
-        var client = new DockerClientBuilder().Build();
-        return new Sandbox(Options.Create(opts), NullLogger<Sandbox>.Instance, client);
+        var daemon = SandboxDaemonClient.Create(opts.DaemonUrl, opts.Token);
+        return new Sandbox(Options.Create(opts), NullLogger<Sandbox>.Instance, daemon);
     }
-
-    private const long QuotaMb = 16;
-    private const long QuotaBytes = QuotaMb * 1024 * 1024;
-    private const long MinFileChargeBytes = 256 * 1024;
-
-    /// <summary>
-    /// Options for the quota tests: the option validator requires
-    /// <c>MemoryMb &gt; WorkTmpfsMb</c>, and the quota minimum is 16 MB.
-    /// </summary>
-    private static SandboxOptions CreateQuotaOptions() => new()
-    {
-        ImageTag = SandboxImage,
-        ContainerStartTimeout = StartTimeout,
-        WallClockTimeout = TimeSpan.FromMinutes(15),
-        StorageBasePath = Path.Combine(Path.GetTempPath(), "dotto-sandbox-it-" + Guid.NewGuid().ToString("N")),
-        WorkTmpfsMb = 256,
-        CpuCount = 1.0,
-        MemoryMb = 512,
-        StorageQuotaMb = QuotaMb,
-        UseGVisorRuntime = false,
-    };
 
     private static void DeleteStorageBase(string? storageDir)
     {
@@ -146,7 +100,6 @@ public class SandboxIntegrationTests
     public async Task EnsureStartedAsync_CreatesAndStartsContainer()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -160,11 +113,10 @@ public class SandboxIntegrationTests
 
             // Assert
             container.ContainerId.ShouldNotBeNullOrEmpty();
-            container.Endpoint.ApiUrl.ShouldNotBeNull();
 
-            // The container should respond to /ping
-            var ready = await container.PingAsync(CancellationToken.None);
-            ready.ShouldBeTrue();
+            // The container should accept a command
+            var result = await container.ExecuteAsync("echo ready", "/work", "", CancellationToken.None);
+            result.Stdout.ShouldContain("ready");
         }
         finally
         {
@@ -176,7 +128,6 @@ public class SandboxIntegrationTests
     public async Task EnsureStartedAsync_SecondCallReusesSameContainer()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -201,7 +152,6 @@ public class SandboxIntegrationTests
     public async Task ExecuteAsync_RunsCommandAndReturnsOutput()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -228,7 +178,6 @@ public class SandboxIntegrationTests
     public async Task ExecuteAsync_ChartingLibrariesAreInstalled()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -283,7 +232,6 @@ public class SandboxIntegrationTests
     public async Task ExecuteAsync_DetachedGrandchildDoesNotHangSession()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -315,7 +263,6 @@ public class SandboxIntegrationTests
     public async Task ExecuteAsync_BinaryOutputIsSanitizedNotAnError()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -346,7 +293,6 @@ public class SandboxIntegrationTests
     public async Task ExecuteAsync_HugeOutputReturnsBoundedResponse()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -378,7 +324,6 @@ public class SandboxIntegrationTests
     public async Task ExecuteAsync_AstralOutputStaysWithinClientBuffer()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -410,33 +355,7 @@ public class SandboxIntegrationTests
             });
             var serializedBytes = Encoding.UTF8.GetByteCount(body);
 
-            serializedBytes.ShouldBeLessThanOrEqualTo((int)SandboxContainer.MaxBufferedResponseBytes);
-        }
-        finally
-        {
-            await sandbox.DisposeAsync();
-        }
-    }
-
-    [Test]
-    public async Task ContainerApi_RejectsRequestsWithoutToken()
-    {
-        if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
-
-        var sandbox = CreateSandbox();
-        var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
-
-        try
-        {
-            await sandbox.InitializeAsync(sessionId, 1, CancellationToken.None);
-            var container = await sandbox.EnsureStartedAsync(CancellationToken.None);
-
-            using var http = new HttpClient();
-            using var response = await http.GetAsync(new Uri(container.Endpoint.ApiUrl, "/ping"));
-
-            // Assert
-            response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+            serializedBytes.ShouldBeLessThanOrEqualTo(128 * 1024);
         }
         finally
         {
@@ -448,7 +367,6 @@ public class SandboxIntegrationTests
     public async Task FileRoundTrip_StreamsThroughSandboxApi()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -487,7 +405,6 @@ public class SandboxIntegrationTests
     public async Task WorkTmpfs_IsWritableAndExecutable()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -539,7 +456,6 @@ public class SandboxIntegrationTests
     public async Task GetFileAsync_RejectsSymlinkEscape()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -569,7 +485,6 @@ public class SandboxIntegrationTests
     public async Task DisposeAsync_StopsContainerButKeepsPersistentStorage()
     {
         if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
 
         var sandbox = CreateSandbox();
         var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
@@ -577,13 +492,9 @@ public class SandboxIntegrationTests
         string? containerId;
         var options = new SandboxOptions
         {
-            ImageTag = SandboxImage,
-            ContainerStartTimeout = StartTimeout,
-            WallClockTimeout = TimeSpan.FromMinutes(15),
+            DaemonUrl = DaemonUrl,
+            ContainerStartTimeout = TimeSpan.FromSeconds(60),
             StorageBasePath = Path.Combine(Path.GetTempPath(), "dotto-sandbox-it-" + Guid.NewGuid().ToString("N")),
-            WorkTmpfsMb = 256,
-            MemoryMb = 512,
-            UseGVisorRuntime = false,
         };
 
         sandbox = CreateSandbox(options);
@@ -605,210 +516,26 @@ public class SandboxIntegrationTests
         // Assert — persistent storage survives
         Directory.Exists(storageDir).ShouldBeTrue();
 
-        // Assert — container removed (auto-remove via --rm)
-        // Poll for removal instead of a fixed delay
-        var client = new DockerClientBuilder().Build();
+        // Assert — container removed by sandboxd
+        using var http = new HttpClient();
         var removed = false;
         for (var i = 0; i < 50; i++)
         {
-            try
-            {
-                await client.Containers.InspectContainerAsync(containerId, CancellationToken.None);
-                await Task.Delay(100);
-            }
-            catch (DockerContainerNotFoundException)
+            var resp = await http.PostAsync(
+                $"{DaemonUrl}/sessions/{sandbox.Metadata.SessionId}/execute",
+                new StringContent("{\"command\":\"true\"}", Encoding.UTF8, "application/json"));
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
                 removed = true;
                 break;
             }
+            await Task.Delay(100);
         }
-        removed.ShouldBeTrue("Container should have been auto-removed after stop");
+        removed.ShouldBeTrue("Container should have been removed after dispose");
 
         if (Directory.Exists(storageDir)) Directory.Delete(storageDir, true);
         var storageBase = Path.GetDirectoryName(storageDir);
         if (storageBase != null && Directory.Exists(storageBase)) Directory.Delete(storageBase, true);
-    }
-
-    [Test]
-    public async Task PutFile_OverQuota_Returns507AndLeavesNoFile()
-    {
-        if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
-
-        var sandbox = CreateSandbox(CreateQuotaOptions());
-        var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
-        string? storageDir = null;
-
-        try
-        {
-            await sandbox.InitializeAsync(sessionId, 7001, CancellationToken.None);
-            storageDir = sandbox.Metadata.HostStorageDir;
-            var container = await sandbox.EnsureStartedAsync(CancellationToken.None);
-
-            // Leave exactly one minimum charge of headroom (256 KiB), then try
-            // to write a body that needs more than that.
-            var fillBytes = QuotaBytes - MinFileChargeBytes;
-            await using (var fill = new MemoryStream(new byte[fillBytes]))
-            {
-                await container.PutFileAsync("/storage/fill.bin", fill, fillBytes, false, CancellationToken.None);
-            }
-
-            var rejectedBytes = MinFileChargeBytes * 2;
-            await using var rejected = new MemoryStream(new byte[rejectedBytes]);
-
-            // Act
-            var ex = await Should.ThrowAsync<SandboxHttpException>(
-                () => container.PutFileAsync("/storage/rejected.bin", rejected, rejectedBytes, false, CancellationToken.None));
-
-            // Assert — 507 and no trace of the rejected file (not even a .part)
-            ex.StatusCode.ShouldBe(507);
-
-            var present = await container.ExecuteAsync(
-                "test -f /storage/fill.bin && echo fill-present", "/work", "", CancellationToken.None);
-            present.Stdout.ShouldContain("fill-present");
-
-            var ls = await container.ExecuteAsync("ls -A /storage", "/work", "", CancellationToken.None);
-            ls.Stdout.ShouldNotContain("rejected");
-        }
-        finally
-        {
-            await sandbox.DisposeAsync();
-            DeleteStorageBase(storageDir);
-        }
-    }
-
-    [Test]
-    public async Task PutFile_ManyTinyFiles_TripMinimumPerFileCharge()
-    {
-        if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
-
-        var sandbox = CreateSandbox(CreateQuotaOptions());
-        var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
-        string? storageDir = null;
-
-        try
-        {
-            await sandbox.InitializeAsync(sessionId, 7002, CancellationToken.None);
-            storageDir = sandbox.Metadata.HostStorageDir;
-            var container = await sandbox.EnsureStartedAsync(CancellationToken.None);
-
-            // A 16 MB quota at a 256 KiB minimum charge fits exactly 64 files.
-            var expectedSuccesses = QuotaBytes / MinFileChargeBytes;
-            var successes = 0;
-            SandboxHttpException? rejection = null;
-
-            for (var i = 0; i < 70 && rejection == null; i++)
-            {
-                var payload = new byte[] { (byte)(i % 256) };
-                await using var source = new MemoryStream(payload);
-                try
-                {
-                    await container.PutFileAsync($"/storage/tiny-{i}.bin", source, payload.Length, false, CancellationToken.None);
-                    successes++;
-                }
-                catch (SandboxHttpException ex)
-                {
-                    rejection = ex;
-                }
-            }
-
-            // Assert — the quota trips on the 65th one-byte file.
-            rejection.ShouldNotBeNull();
-            rejection.StatusCode.ShouldBe(507);
-            successes.ShouldBe((int)expectedSuccesses);
-
-            // ...even though the real bytes on disk are a rounding error.
-            var usage = await container.ExecuteAsync(
-                "find /storage -type f -printf '%s\\n' | awk '{s+=$1} END {print s+0}'",
-                "/work", "", CancellationToken.None);
-            usage.ExitCode.ShouldBe(0);
-            long.Parse(usage.Stdout.Trim()).ShouldBeLessThan(QuotaBytes / 100);
-        }
-        finally
-        {
-            await sandbox.DisposeAsync();
-            DeleteStorageBase(storageDir);
-        }
-    }
-
-    [Test]
-    public async Task ExecuteAsync_StorageQuotaBreach_KillsCommand()
-    {
-        if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
-
-        var sandbox = CreateSandbox(CreateQuotaOptions());
-        var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
-        string? storageDir = null;
-
-        try
-        {
-            await sandbox.InitializeAsync(sessionId, 7003, CancellationToken.None);
-            storageDir = sandbox.Metadata.HostStorageDir;
-            var container = await sandbox.EnsureStartedAsync(CancellationToken.None);
-
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-            // Writes 64 MB into a 16 MB quota, then stays alive long enough for
-            // the watchdog's one-second poll to observe the breach.
-            var result = await container.ExecuteAsync(
-                "dd if=/dev/zero of=/storage/fill.bin bs=1M count=64 2>/dev/null; sleep 30",
-                "/work", "short", CancellationToken.None);
-
-            stopwatch.Stop();
-
-            // Assert — killed and reported as a quota breach, not a timeout.
-            result.ExitCode.ShouldBe(-1);
-            result.Stderr.ShouldContain("Storage quota exceeded");
-            stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(30));
-        }
-        finally
-        {
-            await sandbox.DisposeAsync();
-            DeleteStorageBase(storageDir);
-        }
-    }
-
-    [Test]
-    public async Task ContainerApi_UnauthorizedResponseClosesConnection()
-    {
-        if (!IsRuntimeAvailable()) { Assert.Ignore("Container runtime not available"); }
-        if (!IsImagePresent()) { Assert.Ignore($"{SandboxImage} image not built"); }
-
-        var sandbox = CreateSandbox();
-        var sessionId = "it-" + Guid.NewGuid().ToString("N")[..8];
-        string? storageDir = null;
-
-        try
-        {
-            await sandbox.InitializeAsync(sessionId, 7004, CancellationToken.None);
-            storageDir = sandbox.Metadata.HostStorageDir;
-            var container = await sandbox.EnsureStartedAsync(CancellationToken.None);
-
-            using var http = new HttpClient();
-
-            // Wrong token. The unread body of a rejected PUT would be parsed as
-            // the next request line on a kept-alive HTTP/1.1 socket, so the
-            // rejection must close it.
-            using var wrongRequest = new HttpRequestMessage(HttpMethod.Get, new Uri(container.Endpoint.ApiUrl, "/ping"));
-            wrongRequest.Headers.Add("X-Sandbox-Token", "wrong-token");
-            using (var wrongResponse = await http.SendAsync(wrongRequest))
-            {
-                wrongResponse.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-                wrongResponse.Headers.ConnectionClose.ShouldBe(true);
-            }
-
-            // Missing token.
-            using var missingResponse = await http.GetAsync(new Uri(container.Endpoint.ApiUrl, "/ping"));
-            missingResponse.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
-            missingResponse.Headers.ConnectionClose.ShouldBe(true);
-        }
-        finally
-        {
-            await sandbox.DisposeAsync();
-            DeleteStorageBase(storageDir);
-        }
     }
 
     [Test]

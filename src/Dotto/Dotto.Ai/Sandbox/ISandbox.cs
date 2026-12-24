@@ -1,7 +1,7 @@
 namespace Dotto.Ai.Sandbox;
 
 /// <summary>
-/// Per-invocation sandbox: owns the container lifecycle and its storage.
+/// Per-invocation sandbox: owns the caller's storage and the sandboxd session.
 /// </summary>
 public interface ISandbox : IAsyncDisposable
 {

@@ -4,7 +4,7 @@ using Shouldly;
 
 namespace Dotto.Tests.UnitTests.Ai;
 
-/// <summary>Production defaults to gVisor; Development pins it off.</summary>
+/// <summary>The bot configuration points at the sandboxd sidecar; container policy lives there.</summary>
 public class SandboxConfigurationTests
 {
     private static SandboxOptions Bind(string environment)
@@ -20,10 +20,10 @@ public class SandboxConfigurationTests
     }
 
     [Test]
-    public void ProductionConfiguration_UsesGVisorByDefault()
-        => Bind("Production").UseGVisorRuntime.ShouldBeTrue();
+    public void ProductionConfiguration_PointsAtSandboxdContainer()
+        => Bind("Production").DaemonUrl.ShouldBe("http://sandboxd:8080");
 
     [Test]
-    public void DevelopmentConfiguration_DisablesGVisor()
-        => Bind("Development").UseGVisorRuntime.ShouldBeFalse();
+    public void DevelopmentConfiguration_PointsAtLocalSandboxd()
+        => Bind("Development").DaemonUrl.ShouldBe("http://localhost:8081");
 }

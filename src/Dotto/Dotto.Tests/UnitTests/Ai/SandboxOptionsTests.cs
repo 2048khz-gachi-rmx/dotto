@@ -10,14 +10,14 @@ namespace Dotto.Tests.UnitTests.Ai;
 /// <summary>Configuration-binding behavior for <see cref="SandboxOptions"/>.</summary>
 public class SandboxOptionsTests
 {
-    private static SandboxOptions Resolve(params string[] dnsServers)
+    private static SandboxOptions Resolve(params (string Key, string Value)[] values)
     {
-        var values = new Dictionary<string, string?>();
-        for (var i = 0; i < dnsServers.Length; i++)
-            values[$"Ai:Sandbox:DnsServers:{i}"] = dnsServers[i];
+        var config = new Dictionary<string, string?>();
+        foreach (var (key, value) in values)
+            config[$"Ai:Sandbox:{key}"] = value;
 
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(values)
+            .AddInMemoryCollection(config)
             .Build();
 
         var services = new ServiceCollection();
@@ -30,21 +30,20 @@ public class SandboxOptionsTests
     }
 
     [Test]
-    public void DnsServers_ConfiguredValues_ReplaceDefault()
+    public void DaemonUrl_DefaultsToTheSidecarService()
     {
-        Resolve("9.9.9.9").DnsServers.ShouldBe(new[] { "9.9.9.9" });
+        Resolve().DaemonUrl.ShouldBe("http://sandboxd:8080");
     }
 
     [Test]
-    public void DnsServers_Duplicates_AreRemoved()
+    public void DaemonUrl_CanBeOverridden()
     {
-        Resolve("1.1.1.1", "8.8.8.8", "1.1.1.1")
-            .DnsServers.ShouldBe(new[] { "1.1.1.1", "8.8.8.8" });
+        Resolve(("DaemonUrl", "http://localhost:8081")).DaemonUrl.ShouldBe("http://localhost:8081");
     }
 
     [Test]
-    public void DnsServers_Unset_FallsBackToPublicResolvers()
+    public void Token_UnsetByDefault()
     {
-        Resolve().DnsServers.ShouldBe(new[] { "1.1.1.1", "8.8.8.8" });
+        Resolve().Token.ShouldBeNull();
     }
 }

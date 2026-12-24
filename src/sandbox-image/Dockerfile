@@ -22,9 +22,10 @@ ADD https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-li
 ADD https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffprobe-linux-x64 /usr/local/bin/ffprobe
 RUN chmod a+rx /usr/local/bin/ffmpeg /usr/local/bin/ffprobe
 
-COPY server.py /server.py
+COPY dotto-exec /usr/local/bin/dotto-exec
+RUN chmod a+rx /usr/local/bin/dotto-exec
 RUN addgroup --system dotto && adduser --system --ingroup dotto dotto
 USER dotto
 WORKDIR /work
-EXPOSE 8080
-CMD ["python3", "/server.py"]
+# sandboxd drives this container with docker exec; PID 1 just stays alive.
+CMD ["sleep", "infinity"]

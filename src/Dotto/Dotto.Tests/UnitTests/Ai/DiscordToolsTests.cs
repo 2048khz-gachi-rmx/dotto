@@ -542,9 +542,6 @@ public class DiscordToolsTests
     private sealed class FakeSandboxContainer(string root) : ISandboxContainer
     {
         public string ContainerId => "fake-container";
-        public SandboxEndpoint Endpoint { get; } = SandboxEndpoint.FromUri(new Uri("http://127.0.0.1:1"));
-
-        public Task<bool> PingAsync(CancellationToken ct) => Task.FromResult(true);
 
         public Task<SandboxExecuteResult> ExecuteAsync(string command, string cwd = "", string timeout = "", CancellationToken ct = default)
             => Task.FromResult(new SandboxExecuteResult(0, string.Empty, string.Empty));

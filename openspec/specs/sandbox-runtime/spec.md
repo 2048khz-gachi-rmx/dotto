@@ -7,7 +7,7 @@ Defines which container runtime the execute sandbox uses by default, how an unav
 
 ### Requirement: gVisor is the default sandbox runtime
 
-Sandbox containers SHALL be created with the gVisor runtime (`runsc`) by default. The only way to run on the default Docker runtime (`runc`) SHALL be an explicit operator setting (`Ai:Sandbox:UseGVisorRuntime=false`); the shipped `Development` configuration is the one place that sets it, so a local dev host does not need a gVisor install.
+Sandbox containers SHALL be created with the gVisor runtime (`runsc`) by default. The only way to run on the default Docker runtime (`runc`) SHALL be an explicit operator setting (`SANDBOX_USE_GVISOR=false` on the sandboxd service); the shipped `Development` configuration is the one place that sets it, so a local dev host does not need a gVisor install.
 
 #### Scenario: Default configuration uses gVisor
 
@@ -16,13 +16,13 @@ Sandbox containers SHALL be created with the gVisor runtime (`runsc`) by default
 
 #### Scenario: Explicit opt-out uses runc
 
-- **WHEN** the operator sets `Ai:Sandbox:UseGVisorRuntime=false`
+- **WHEN** the operator sets `SANDBOX_USE_GVISOR=false` on the sandboxd service
 - **THEN** the container is created without a custom runtime and runs on the Docker default (`runc`)
 
 #### Scenario: Development opts out in shipped configuration
 
 - **WHEN** the bot runs with `DOTNET_ENVIRONMENT=Development`
-- **THEN** `Ai:Sandbox:UseGVisorRuntime` is already `false` in `appsettings.Development.json`, and a
+- **THEN** `SANDBOX_USE_GVISOR` is already `false` in `appsettings.Development.json`, and a
   test pins that, so a dev host without `runsc` still starts sandboxes
 
 ### Requirement: Missing runtime fails closed

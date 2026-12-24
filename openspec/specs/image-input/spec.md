@@ -76,7 +76,7 @@ Only raster PNG, JPEG, WebP, and GIF images SHALL be accepted. The system SHALL 
 
 ### Requirement: Image Size, Count, Normalization, and Animation Limits
 
-The system SHALL enforce configurable limits under `Ai:Images` for maximum input bytes, maximum image dimensions, and maximum images per invocation (and per triggering message). Images exceeding the byte limit SHALL be rejected with a descriptive error.
+The system SHALL enforce configurable limits under `Ai:Images` for maximum input bytes and maximum image dimensions. Images exceeding the byte limit SHALL be rejected with a descriptive error. There SHALL be no per-invocation image count limit.
 
 Images SHALL be passed through unchanged when they are within every limit and are not animated. Images exceeding the dimension limit SHALL be downscaled/re-encoded by the media worker, never in the bot process; when the worker is unavailable the load SHALL fail rather than send unnormalized bytes.
 
@@ -106,11 +106,6 @@ Animated images SHALL always be reduced to a single still (the first frame) and 
 
 - **WHEN** an image needs normalization but the media worker does not answer
 - **THEN** the tool returns a descriptive error and passes no unnormalized bytes to the model
-
-#### Scenario: Invocation image budget exceeded
-
-- **WHEN** the model attempts to load more images than the configured maximum per invocation
-- **THEN** the additional load is refused with a descriptive error and no image is added
 
 ### Requirement: Images Are Delivered as Model-Visible Content
 

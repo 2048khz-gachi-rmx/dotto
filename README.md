@@ -51,10 +51,10 @@ Requirements:
 
 - Optional: `./dotto_resources` is mounted read-write at `/app/resources` in the worker, which
   reads `ytdlp-cookies.txt` from it.
-- `br-media` is guarded by the always-on `media-firewall` service (part of the default
-  stack), which blocks private, loopback, link-local and metadata destinations. If you run the
-  firewall outside compose instead, include both bridges:
-  `SANDBOX_BRIDGES="br-sandbox br-media"`.
+- Both `br-media` and `br-sandbox` are guarded by the always-on `egress-firewall`
+  service (part of the default stack), which blocks private, loopback, link-local
+  and metadata destinations. If you run the firewall outside compose instead,
+  cover both bridges: `SANDBOX_BRIDGES="br-sandbox br-media"`.
 
 Worker tuning (defaults shown):
 
@@ -121,10 +121,10 @@ answers; tool calls fail with a clear "sandbox failed to start" message.
 ### Optional: AI sandbox
 
 The sandbox gives the assistant shell, download and ffmpeg tools that run in
-short-lived containers. It is an optional feature that adds compose services:
-a filtered Docker socket proxy, a one-shot sandbox image pre-pull, and a
-sandbox-bridge egress firewall (the media worker's firewall is already part of
-the default stack).
+short-lived containers. It is an optional feature that adds two compose services:
+`sandboxd` (the only process with the Docker socket; the bot talks to it through a
+typed API and has no Docker client itself) and a one-shot sandbox image pre-pull.
+The sandbox bridge shares the always-on `egress-firewall` service.
 
 ```sh
 docker compose --profile sandbox up -d
@@ -138,14 +138,10 @@ all-in-one compose, add `--profile sandbox` to both commands from now on.
 Choose the sandbox runtime:
 
 **runc (simplest):** uses the Docker daemon's default runtime, with weaker isolation than gVisor.
-Add this to `.env`:
+Set `SANDBOX_USE_GVISOR: "false"` on the `sandboxd` service in `docker-compose.yml`.
 
-```env
-Ai__Sandbox__UseGVisorRuntime='false'
-```
-
-**gVisor (stronger isolation, optional):** install it once on the Docker host
-and restart Docker. Leave `Ai__Sandbox__UseGVisorRuntime` at its default (`true`).
+**gVisor (stronger isolation, default):** install it once on the Docker host
+and restart Docker. Leave `SANDBOX_USE_GVISOR` at its default (`true`).
 
 ```bash
 ARCH=$(uname -m)    # x86_64 or aarch64
@@ -161,8 +157,8 @@ sudo systemctl restart docker
 ```
 
 Verify with `docker info --format '{{json .Runtimes}}' | grep -o runsc`.
-If gVisor is selected but `runsc` is missing, the bot will start,
-but sandbox tool calls fail with an error until you install it or switch to runc.
+If gVisor is selected but `runsc` is missing, sandboxd logs a warning at startup
+and sandbox tool calls fail until you install it or switch `SANDBOX_USE_GVISOR` to `false`.
 
 #### Recreating the sandbox network
 

@@ -24,24 +24,38 @@ services:
     build:
       context: ../../src/sandbox-image
       dockerfile: Dockerfile
+    networks:
+      - sandbox
 
-  # Docker API proxy; dev: set DOCKER_HOST=tcp://localhost:2375.
-  socket-protector:
-    container_name: dotto_socket_protector
-    image: ghcr.io/knrdl/docker-socket-protector:latest
-    hostname: socket-protector
+  # The only process with access to the Docker daemon. The bot talks to it
+  # through a typed API (ensure/execute/file/dispose) and holds no Docker client.
+  sandboxd:
+    container_name: dotto_sandboxd
+    image: dotto-sandboxd:latest
+    build:
+      context: ../../src/sandboxd
+      dockerfile: Dockerfile
     read_only: true
     cap_drop:
       - ALL
-    environment:
-      LOG_REQUESTS: "true"
-      PROFILE: "dotto"
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64mb
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./socket-protector-dotto:/profiles/dotto:ro
+      # Same host path on both sides: the daemon resolves bind sources host-side.
+      - /var/lib/dotto-sandbox:/var/lib/dotto-sandbox
+    environment:
+      SANDBOXD_LISTEN: ":8080"
+      SANDBOX_IMAGE: "dotto-sandbox:latest"
+      # Development: no sandbox network, default runtime, loopback-accessible.
+      SANDBOX_NETWORK: ""
+      SANDBOX_USE_GVISOR: "false"
+      SANDBOX_STORAGE_BASE: "/var/lib/dotto-sandbox"
     ports:
-      - "127.0.0.1:2375:2375"
-    mem_limit: 32mb
+      - "127.0.0.1:8081:8080"
+    networks:
+      - sandbox
     restart: unless-stopped
 
   # yt-dlp/ffmpeg run here, never in the bot process. Published on loopback so
@@ -72,6 +86,8 @@ services:
 
 networks:
   postgres:
+    driver: bridge
+  sandbox:
     driver: bridge
 
 volumes:

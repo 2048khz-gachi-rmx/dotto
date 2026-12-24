@@ -15,15 +15,15 @@ docker compose up -d
 
 ## Running the bot
 
-The bot needs the Docker/Podman socket to manage sandbox containers. Example with Podman:
+The bot has no Docker client. All sandbox operations go through the `sandboxd`
+sidecar (started by the dev compose, published on `127.0.0.1:8081`); point the
+bot at it:
 
 ```bash
-cd deploy && docker compose up -d
-cd ..
-DOCKER_HOST=unix:///run/user/1000/podman/podman.sock dotnet run --project src/Dotto/Dotto.Bot
+dotnet run --project src/Dotto/Dotto.Bot
 ```
 
-With Docker Desktop (Linux containers), `DOCKER_HOST` is usually auto-configured.
+`sandboxd` is the only service with the Docker socket (`/var/run/docker.sock`).
 
 Configure the bot's worker client with user secrets (see the top-level `README.md`):
 
@@ -33,7 +33,10 @@ dotnet user-secrets set "MediaWorker:BaseUrl" "http://localhost:8080"
 
 ## Sandbox in development
 
-Development uses runc and loopback TCP: `src/Dotto/Dotto.Bot/appsettings.Development.json` sets `UseGVisorRuntime=false`, so no `runsc` install is needed. Sandboxes use the default `docker0` bridge and publish their API on `127.0.0.1`; the production socket transport and `br-sandbox` egress firewall do not apply.
+Development uses runc: the dev compose sets `SANDBOX_USE_GVISOR=false` and
+`SANDBOX_NETWORK=""` for sandboxd, so no `runsc` install is needed and
+sandboxes use the default `docker0` bridge. The production `br-sandbox` egress
+firewall does not apply; other host/LAN access is best-effort.
 
 Postgres is loopback-only, so a dev sandbox cannot reach it through the host. Other host/LAN access is best-effort; use the production compose if you need the same egress guarantees.
 
@@ -41,11 +44,10 @@ Production runtime setup is in the repository `README.md`.
 
 ## Sidecar images
 
-CI publishes `sandbox-firewall` and `socket-protector`. To build locally:
+CI publishes `sandbox-firewall` and `sandboxd`. To build locally:
 
 ```sh
 docker build -f deploy/sandbox-egress/Dockerfile \
   -t ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:latest deploy
-docker build -f deploy/socket-protector/Dockerfile \
-  -t ghcr.io/2048khz-gachi-rmx/dotto-socket-protector:latest deploy
+docker build -t ghcr.io/2048khz-gachi-rmx/dotto-sandboxd:latest src/sandboxd
 ```

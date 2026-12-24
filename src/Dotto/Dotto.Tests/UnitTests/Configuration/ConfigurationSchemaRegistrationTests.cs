@@ -71,7 +71,7 @@ public class ConfigurationSchemaRegistrationTests
         var keys = registry.GetKnownKeys();
 
         keys.ShouldContain("Ai:ChatAssistant:Model");
-        keys.ShouldContain("Ai:Sandbox:MemoryMb");
+        keys.ShouldContain("Ai:Sandbox:DaemonUrl");
         keys.ShouldNotContain("Ai:Prompts");
     }
 
@@ -86,7 +86,7 @@ public class ConfigurationSchemaRegistrationTests
 
         registry.GetScopeSupport("Ai:ChatAssistant:Model").ShouldBe(ConfigurationScopeSupport.Any);
         registry.GetScopeSupport("Ai:Prompts:MyPrompt:Path").ShouldBe(ConfigurationScopeSupport.Any);
-        registry.GetScopeSupport("Ai:Sandbox:MemoryMb").ShouldBe(ConfigurationScopeSupport.Global);
+        registry.GetScopeSupport("Ai:Sandbox:DaemonUrl").ShouldBe(ConfigurationScopeSupport.Global);
         registry.GetScopeSupport("NotRegistered:Key").ShouldBe(ConfigurationScopeSupport.Global);
     }
 
@@ -100,7 +100,7 @@ public class ConfigurationSchemaRegistrationTests
         ]);
 
         registry.GetKnownKeys(ConfigurationScope.Guild).ShouldContain("Ai:ChatAssistant:Model");
-        registry.GetKnownKeys(ConfigurationScope.Guild).ShouldNotContain("Ai:Sandbox:MemoryMb");
-        registry.GetKnownKeys().ShouldContain("Ai:Sandbox:MemoryMb");
+        registry.GetKnownKeys(ConfigurationScope.Guild).ShouldNotContain("Ai:Sandbox:DaemonUrl");
+        registry.GetKnownKeys().ShouldContain("Ai:Sandbox:DaemonUrl");
     }
 }

@@ -1,11 +1,10 @@
-﻿# Deployment compose.
+# Deployment compose.
 #
-# Bot + Postgres + media worker + media egress firewall (all features except
-# the AI sandbox):
+# Bot + Postgres + media worker + media/sandbox egress firewall (all features
+# except the AI sandbox):
 #   docker compose up -d
 #
-# Also start the AI sandbox plumbing (filtered Docker socket, sandbox image
-# pre-pull, egress firewall):
+# Also start the AI sandbox plumbing (sandboxd sidecar, sandbox image pre-pull):
 #   docker compose --profile sandbox up -d
 #
 # Stop everything, including the profile services:
@@ -24,14 +23,11 @@ services:
       postgres:
         condition: service_healthy
       # Optional: only started with --profile sandbox.
-      socket-protector:
+      sandboxd:
         condition: service_started
         required: false
       sandbox-image:
         condition: service_completed_successfully
-        required: false
-      sandbox-firewall:
-        condition: service_healthy
         required: false
       media-worker:
         condition: service_healthy
@@ -42,25 +38,18 @@ services:
     volumes:
       # Same host path on both sides: the daemon resolves bind sources host-side.
       - /var/lib/dotto-sandbox:/var/lib/dotto-sandbox
-      - /var/lib/dotto-sandbox-ipc:/var/lib/dotto-sandbox-ipc
     environment:
       # Bot__InstanceName: "dotto"        # multiple bots sharing a database
       # Bot__OwnerIds__0: "YOUR_USER_ID"  # defaults to the application owner
       ConnectionString: "User ID=${POSTGRES_USER}; Password=${POSTGRES_PASSWORD}; Host=postgres; Port=5999; Database=dotto"
       # All media process execution happens in the worker.
       MediaWorker__BaseUrl: "http://media-worker:8080"
-      # All Docker API calls go through the filtered socket proxy (sandbox profile).
-      # Unused when the AI sandbox is disabled.
-      DOCKER_HOST: "tcp://socket-protector:2375"
-      # Pulled by sandbox-image below; the proxy does not allow pulls.
-      Ai__Sandbox__ImageTag: "ghcr.io/2048khz-gachi-rmx/dotto-sandbox:${IMAGE_TAG:-latest}"
-      # Persistent storage and per-session control sockets.
+      # The bot has no Docker access: sandboxd is the only process with the socket.
+      Ai__Sandbox__DaemonUrl: "http://sandboxd:8080"
+      # Persistent storage (same host path as sandboxd).
       Ai__Sandbox__StorageBasePath: "/var/lib/dotto-sandbox"
-      Ai__Sandbox__IpcBasePath: "/var/lib/dotto-sandbox-ipc"
-      # Selects the Unix-socket transport and the sandbox network; the bot is not a member.
-      Ai__Sandbox__NetworkName: "sandbox"
 
-  # Pre-pulls the sandbox image (pulls are not whitelisted by the proxy).
+  # Pre-pulls the sandbox image (sandboxd's policy does not include image pulls).
   sandbox-image:
     profiles: ["sandbox"]
     image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox:${IMAGE_TAG:-latest}
@@ -70,53 +59,39 @@ services:
     networks:
       - sandbox
 
-  # Applies the sandbox bridge's internet-only egress rules.
-  sandbox-firewall:
+  # The only process with access to the Docker daemon. Fixed template policy:
+  # clients choose only session/caller/command/path, never container settings.
+  sandboxd:
     profiles: ["sandbox"]
-    container_name: dotto_sandbox_firewall
-    image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:${IMAGE_TAG:-latest}
-    network_mode: host
+    container_name: dotto_sandboxd
+    image: ghcr.io/2048khz-gachi-rmx/dotto-sandboxd:${IMAGE_TAG:-latest}
     read_only: true
-    tmpfs:
-      - /run
-      - /tmp
     cap_drop:
       - ALL
-    cap_add:
-      - NET_ADMIN
     security_opt:
       - no-new-privileges:true
-    environment:
-      SANDBOX_BRIDGE: "br-sandbox"
-      # Media egress is guarded by the always-on media-firewall service below;
-      # keeping the profiles disjoint avoids two sidecars fighting over br-media.
-      SANDBOX_BRIDGES: "br-sandbox"
-    restart: unless-stopped
-
-  # Filters Docker API calls to the sandbox lifecycle endpoints.
-  socket-protector:
-    profiles: ["sandbox"]
-    container_name: dotto_socket_protector
-    image: ghcr.io/2048khz-gachi-rmx/dotto-socket-protector:${IMAGE_TAG:-latest}
-    hostname: socket-protector
-    read_only: true
-    cap_drop:
-      - ALL
-    environment:
-      LOG_REQUESTS: "false"
-      PROFILE: "dotto"
+    mem_limit: 64mb
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      # Same host path on both sides: the daemon resolves bind sources host-side.
+      - /var/lib/dotto-sandbox:/var/lib/dotto-sandbox
+    environment:
+      SANDBOXD_LISTEN: ":8080"
+      SANDBOX_IMAGE: "ghcr.io/2048khz-gachi-rmx/dotto-sandbox:${IMAGE_TAG:-latest}"
+      SANDBOX_NETWORK: "sandbox"
+      SANDBOX_USE_GVISOR: "true"
+      SANDBOX_STORAGE_BASE: "/var/lib/dotto-sandbox"
+      SANDBOX_DNS_SERVERS: "1.1.1.1,8.8.8.8"
     networks:
+      # Reachable by the bot only; never by sandboxes.
       - docker_socket
-    mem_limit: 32mb
     restart: unless-stopped
 
-  # Applies internet-only egress rules to the media bridge. Always on because
-  # media-worker is a default service: SSRF containment must not depend on the
-  # optional sandbox profile. media-worker waits for this healthcheck.
-  media-firewall:
-    container_name: dotto_media_firewall
+  # Applies internet-only egress rules to both the media and sandbox bridges.
+  # Always on because media-worker is a default service: SSRF containment must
+  # not depend on the optional sandbox profile. media-worker waits for it.
+  egress-firewall:
+    container_name: dotto_egress_firewall
     image: ghcr.io/2048khz-gachi-rmx/dotto-sandbox-firewall:${IMAGE_TAG:-latest}
     network_mode: host
     read_only: true
@@ -130,7 +105,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      SANDBOX_BRIDGES: "br-media"
+      SANDBOX_BRIDGES: "br-sandbox br-media"
     restart: unless-stopped
 
   # Runs all yt-dlp / ffmpeg work. It has no Docker socket, no bot secrets and
@@ -140,7 +115,7 @@ services:
     container_name: dotto_media_worker
     image: "ghcr.io/2048khz-gachi-rmx/dotto-media-worker:${IMAGE_TAG:-latest}"
     depends_on:
-      media-firewall:
+      egress-firewall:
         condition: service_healthy
     read_only: true
     cap_drop:
@@ -206,7 +181,8 @@ networks:
     ipam:
       config:
         - subnet: ${MEDIA_SUBNET:-10.214.0.0/24}
-  # Pinned bridge/subnet; ICC off and the bot is not a member (it uses sockets).
+  # Pinned bridge/subnet; ICC off and neither the bot nor sandboxd is a member
+  # (sandboxd controls containers via the Docker daemon, not the network).
   # ICC is creation-time: recreate the network after changing driver_opts.
   sandbox:
     name: sandbox

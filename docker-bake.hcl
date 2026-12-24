@@ -26,7 +26,7 @@ target "defaults" {
 }
 
 group "default" {
-  targets = ["bot", "media-worker", "sandbox", "sandbox-firewall", "socket-protector"]
+  targets = ["bot", "media-worker", "sandbox", "sandbox-firewall", "sandboxd"]
 }
 
 # The bot. Its Dockerfile builds in a separate SDK stage, so `mode=max` would
@@ -77,10 +77,13 @@ target "sandbox-firewall" {
   tags       = ["${REGISTRY}/dotto-sandbox-firewall:${TAG}"]
 }
 
-target "socket-protector" {
+target "sandboxd" {
   inherits = ["defaults"]
 
-  context    = "deploy"
-  dockerfile = "socket-protector/Dockerfile"
-  tags       = ["${REGISTRY}/dotto-socket-protector:${TAG}"]
+  context    = "src/sandboxd"
+  dockerfile = "Dockerfile"
+  tags       = ["${REGISTRY}/dotto-sandboxd:${TAG}"]
+
+  cache-from = ["type=gha,scope=sandboxd"]
+  cache-to   = ["type=gha,scope=sandboxd,mode=min,ignore-error=true"]
 }

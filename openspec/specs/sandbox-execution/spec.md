@@ -1,50 +1,50 @@
 # sandbox-execution Specification
 
 ## Purpose
-Provides an isolated, token-authenticated HTTP API for executing terminal commands (ffmpeg, curl, jq, python3 and a standard Debian userland) and moving files in and out of a per-session Docker container, with configurable timeout tiers and bounded output.
+Provides an isolated API (served by the `sandboxd` sidecar) for executing terminal commands (ffmpeg, curl, jq, python3 and a standard Debian userland) and moving files in and out of a per-session Docker container, with configurable timeout tiers and bounded output. No control plane runs inside the sandbox.
 
 ## Requirements
 
-### Requirement: Sandbox HTTP API
-The sandbox container SHALL expose an HTTP API with the following endpoints:
-- `GET /ping` — returns `{"status":"ok"}` for health checks
-- `POST /execute` — accepts a JSON body and executes a command
-- `GET /file?path=...` — streams a file out of the sandbox
-- `PUT /file?path=...` — streams a file into the sandbox
+### Requirement: Sandbox API
+`sandboxd` SHALL expose a typed HTTP API that the bot calls; the sandbox container itself SHALL NOT expose any HTTP API:
+- `POST /sessions/{sessionId}/ensure` — create/start the session container (body `{"callerId":"..."}`, idempotent)
+- `POST /sessions/{sessionId}/execute` — accepts a JSON body and executes a command
+- `GET /sessions/{sessionId}/file?path=...` — streams a file out of the sandbox
+- `PUT /sessions/{sessionId}/file?path=...` — streams a file into the sandbox
+- `DELETE /sessions/{sessionId}` — stop and remove the session container
 
-Every request SHALL carry the per-container token in the `X-Sandbox-Token` header. Requests with a missing or incorrect token SHALL be rejected with HTTP 401. If no token is configured in the container, every request SHALL be rejected with HTTP 503.
+Optional `Ai:Sandbox:Token` SHALL be sent as `X-Sandboxd-Token`; when configured, invalid tokens are rejected with HTTP 401.
 
 #### Scenario: Health check
-- **WHEN** the bot sends `GET /ping` with a valid token
-- **THEN** the sandbox responds with HTTP 200 and body `{"status":"ok"}`
-
-#### Scenario: Unauthenticated request rejected
-- **WHEN** a request omits `X-Sandbox-Token` or supplies the wrong value
-- **THEN** the sandbox responds with HTTP 401 and does not execute anything
-- **AND** the connection is closed rather than kept alive, because the unread request body (a `PUT /file` may carry hundreds of megabytes) would otherwise be parsed as the next request
+- **WHEN** a client sends `GET /healthz`
+- **THEN** sandboxd responds with HTTP 200 and body `{"status":"ok"}`
 
 #### Scenario: Execute simple command
-- **WHEN** the bot sends `POST /execute` with `{"command": "echo hello", "cwd": "/work"}`
-- **THEN** the sandbox responds with HTTP 200 and body containing `{"exitCode": 0, "stdout": "hello\n", "stderr": ""}`
+- **WHEN** the bot sends `POST /sessions/{id}/execute` with `{"command": "echo hello", "cwd": "/work"}`
+- **THEN** sandboxd responds with HTTP 200 and body containing `{"exitCode": 0, "stdout": "hello\n", "stderr": ""}`
 
 ### Requirement: Command Execution Model
-The `POST /execute` endpoint SHALL accept a single `command` string that is executed by a shell, so it supports full shell syntax (pipes, redirection, `&&`, globs). The endpoint does NOT take a separate args array. Commands SHALL run in their own process group, and the whole group SHALL be killed on timeout or quota breach.
+The execute call SHALL accept a single `command` string that is executed by a shell, so it supports full shell syntax (pipes, redirection, `&&`, globs). The endpoint does NOT take a separate args array. Commands SHALL run in their own process group, and the whole group SHALL be killed on timeout or quota breach.
 
 #### Scenario: Shell syntax is supported
-- **WHEN** the bot sends `POST /execute` with `{"command": "jq --version | cut -d' ' -f1", "cwd": "/work"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "jq --version | cut -d' ' -f1", "cwd": "/work"}`
 - **THEN** the sandbox executes the piped command and returns its output
 
 #### Scenario: Child processes do not outlive a timeout
-- **WHEN** a command spawns children and exceeds its timeout
-- **THEN** the entire process group is terminated
+- **WHEN** a command spawns children (including ones ignoring SIGTERM) and exceeds its timeout
+- **THEN** the entire process group is terminated and no processes remain
+
+#### Scenario: Client cancellation kills the command
+- **WHEN** the bot cancels its HTTP request while a command is running
+- **THEN** sandboxd kills the command's process group before returning
 
 ### Requirement: Timeout Tiers
-The `POST /execute` endpoint SHALL enforce a hard timeout on every command based on the `timeout` field:
+The execute call SHALL enforce a hard timeout on every command based on the `timeout` field:
 - `"short"` — 5 second hard timeout
 - `"long"` — 300 second hard timeout
 - unset or any other value — 20 second hard timeout
 
-A command that runs past its tier's hard timeout SHALL be terminated and reported with `exitCode: -1` and a stderr note indicating the timeout.
+The timeout SHALL be enforced by `sandboxd` (not inside the container): on expiry it sends SIGTERM to the command's process group, then SIGKILL after a short grace period. A command that runs past its tier's hard timeout SHALL be terminated and reported with `exitCode: -1` and a stderr note indicating the timeout.
 
 #### Scenario: Short tier terminates long commands
 - **WHEN** a command runs longer than the 5 second `"short"` timeout
@@ -55,7 +55,7 @@ A command that runs past its tier's hard timeout SHALL be terminated and reporte
 - **THEN** the sandbox responds with `exitCode: 0` after the command completes
 
 ### Requirement: Bounded Command Output
-The `POST /execute` response SHALL cap combined stdout and stderr at 10,000 characters, treated as one shared budget rather than a per-stream limit. When the output exceeds the cap, the server SHALL keep the tail and include a truncation marker. stderr SHALL keep at least half the budget (diagnostics matter more than chatter) and stdout SHALL receive whatever stderr does not need, so output that fits in the budget is never truncated merely because the other stream was non-empty.
+The execute response SHALL cap combined stdout and stderr at 10,000 characters, treated as one shared budget rather than a per-stream limit. When the output exceeds the cap, the server SHALL keep the tail and include a truncation marker. stderr SHALL keep at least half the budget (diagnostics matter more than chatter) and stdout SHALL receive whatever stderr does not need, so output that fits in the budget is never truncated merely because the other stream was non-empty.
 
 #### Scenario: Chatty command is truncated
 - **WHEN** a command emits more than 10,000 characters
@@ -102,19 +102,19 @@ No explicit path traversal check is needed for execution — the container's rea
 A `cwd` that does not exist, and a command that cannot be executed, SHALL be reported as `exitCode: -1` with the OS message (no traceback) in stderr, so the model can correct the command instead of guessing at an opaque failure.
 
 #### Scenario: Missing working directory is named
-- **WHEN** the bot sends `POST /execute` with `{"command": "ls", "cwd": "/work/nope"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "ls", "cwd": "/work/nope"}`
 - **THEN** the sandbox responds with `exitCode: -1` and stderr naming the missing directory
 
 #### Scenario: Default working directory
-- **WHEN** the bot sends `POST /execute` with `{"command": "pwd"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "pwd"}`
 - **THEN** the sandbox responds with stdout containing `/work\n`
 
 #### Scenario: Relative cwd resolved
-- **WHEN** the bot sends `POST /execute` with `{"command": "pwd", "cwd": "downloads"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "pwd", "cwd": "downloads"}`
 - **THEN** the sandbox responds with stdout containing `/work/downloads\n`
 
 #### Scenario: Absolute cwd accepted
-- **WHEN** the bot sends `POST /execute` with `{"command": "ls", "cwd": "/work"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "ls", "cwd": "/work"}`
 - **THEN** the sandbox executes the command successfully
 
 ### Requirement: File Transfer
@@ -151,26 +151,26 @@ The quota is best-effort: it is enforced by polling, not by the filesystem, so a
 The sandbox SHALL provide the binaries an assistant expects from a small Linux userland, not only media tools: ffmpeg, ffprobe, curl, wget, jq, python3, git, openssl, common file, process, archive, time and network-diagnostic utilities. Compilers and heavy media suites SHALL NOT be installed.
 
 #### Scenario: ffmpeg is available
-- **WHEN** the bot sends `POST /execute` with `{"command": "ffmpeg -version"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "ffmpeg -version"}`
 - **THEN** the sandbox responds with `exitCode: 0` and stdout containing "ffmpeg version"
 
 #### Scenario: jq is available
-- **WHEN** the bot sends `POST /execute` with `{"command": "jq --version"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "jq --version"}`
 - **THEN** the sandbox responds with `exitCode: 0` and stdout containing a version string
 
 #### Scenario: basic userland tools are available
-- **WHEN** the bot sends `POST /execute` with `{"command": "dig -v; git --version; file --version; ps --version"}`
+- **WHEN** the bot sends the execute endpoint with `{"command": "dig -v; git --version; file --version; ps --version"}`
 - **THEN** the sandbox responds with `exitCode: 0`, so an assistant reaching for DNS, git, `file` or `ps` is not failed by a missing binary
 
 #### Scenario: no compilers
-- **WHEN** the bot sends `POST /execute` with `{"command": "command -v gcc make"}` with a non-zero status expected
+- **WHEN** the bot sends the execute endpoint with `{"command": "command -v gcc make"}` with a non-zero status expected
 - **THEN** neither is found, keeping the image small and the sandbox free of a build toolchain
 
 ### Requirement: Python charting libraries
 The sandbox SHALL have matplotlib, numpy and Pillow installed at pinned versions, plus DejaVu fonts on disk, so the assistant renders charts and annotates images instead of hand-rolling an encoder. Rendering SHALL work with the container's read-only root filesystem and a writable `/work`.
 
 #### Scenario: matplotlib renders a chart
-- **WHEN** the bot sends `POST /execute` running a script that plots with the Agg backend and saves a PNG under `/work`
+- **WHEN** the bot sends the execute endpoint running a script that plots with the Agg backend and saves a PNG under `/work`
 - **THEN** the command exits 0 and the PNG exists with non-trivial size
 
 #### Scenario: Pillow can draw text with a system font
@@ -178,7 +178,7 @@ The sandbox SHALL have matplotlib, numpy and Pillow installed at pinned versions
 - **THEN** the image is written without error, so no font hunt is needed
 
 ### Requirement: Minimal dependencies
-The sandbox image SHALL install ffmpeg and ffprobe from a static release tarball, the shell utilities via apt (no third-party repositories), and only the charting trio via pip. No other pip packages SHALL be installed, and the HTTP server SHALL use only the Python 3 standard library.
+The sandbox image SHALL install ffmpeg and ffprobe from a static release tarball, the shell utilities via apt (no third-party repositories), and only the charting trio via pip. No other pip packages SHALL be installed. The sandbox runs no Python server; Python exists in the image only as a userland tool for the assistant.
 
 #### Scenario: Verify no extra pip packages
 - **WHEN** `pip list` runs in the container

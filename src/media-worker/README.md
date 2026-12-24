@@ -74,7 +74,7 @@ MediaWorker__BaseUrl=http://127.0.0.1:8080
 ```
 
 In the deployment compose the service is reachable as `http://media-worker:8080`
-on the `media` bridge. It waits for the always-on `media-firewall` service, which
+on the `media` bridge. It waits for the always-on `egress-firewall` service, which
 applies the internet-only egress rules to that bridge before the worker starts.
 
 ## Tests
@@ -95,7 +95,7 @@ All of the first group must fail; the last must succeed.
 
 ```bash
 curl -m 3 http://postgres:5999/ || echo blocked
-curl -m 3 http://socket-protector:2375/version || echo blocked
+curl -m 3 http://sandboxd:8080/healthz || echo blocked
 curl -m 3 http://169.254.169.254/ || echo blocked
 curl -m 3 http://192.168.0.1/ || echo blocked
 ls /var/run/docker.sock 2>/dev/null || echo "no docker socket"

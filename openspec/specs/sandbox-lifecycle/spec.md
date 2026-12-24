@@ -6,7 +6,7 @@ Manages the lifecycle of per-session sandbox Docker containers: eager per-caller
 ## Requirements
 
 ### Requirement: Scoped Sandbox Entity
-The sandbox SHALL be represented by a single scoped service — one instance per agent invocation — that owns the Docker client and encapsulates the container's lifecycle. It SHALL implement `IAsyncDisposable`; disposing it SHALL stop and remove the container if one was started.
+The sandbox SHALL be represented by a single scoped service — one instance per agent invocation — that talks to `sandboxd` and encapsulates the container's lifecycle. It SHALL implement `IAsyncDisposable`; disposing it SHALL ask `sandboxd` to stop and remove the container if one was started. The bot SHALL NOT hold a Docker client; `sandboxd` owns the Docker connection and the container template.
 
 The entity SHALL expose two segments:
 - `Metadata`: always present after initialization — the session ID, the caller ID, and the host directory bind-mounted into the container as `/storage`. Initialization SHALL provision that directory eagerly. It SHALL NOT start the container.
@@ -63,7 +63,7 @@ The sandbox SHALL NOT create the container at invocation time. Instead, the cont
 
 #### Scenario: Container created on first tool use
 - **WHEN** the LLM calls a container-backed tool
-- **THEN** a new Docker container is created with a `sandbox-{sessionId}-{randomSuffix}` name and the image specified in `SandboxOptions.ImageTag`
+- **THEN** a new Docker container is created with a `sandbox-{sessionId}` name and the image configured on sandboxd (`SANDBOX_IMAGE`)
 
 #### Scenario: Subsequent tool calls reuse same container
 - **WHEN** a container-backed tool is called a second time
@@ -81,7 +81,7 @@ The sandbox SHALL poll `GET /ping` (with the container token) after the containe
 - **THEN** the sandbox throws an error
 
 ### Requirement: Start Failure Cleanup
-A container that was created but never became ready SHALL NOT be left running. If anything fails after the container was created (start call, API URL resolution, health polling), the sandbox SHALL stop/remove that container before propagating the error, tolerating an already-removed container. This is the last line of defense for the orphan case; the `SandboxReaper` covers the rest.
+A container that was created but never became ready SHALL NOT be left running. If anything fails after the container was created (start call, readiness polling), sandboxd SHALL stop/remove that container before propagating the error, tolerating an already-removed container. If the bot loses the request after creation, it asks sandboxd to dispose, and sandboxd's reaper covers the rest.
 
 Sandbox-backed tools SHALL NOT let a start failure abort the agent run. They SHALL catch it, log it, and return the fixed tool result `"Execution sandbox failed to start; consider this tool disabled."` so the model can continue with other work instead of retrying a dead tool.
 
@@ -121,7 +121,7 @@ Enqueued attachment bytes are only readable while the container is alive, so the
 - **THEN** the handler materializes them (Discord temp file or S3) before disposing the sandbox and stopping the container
 
 ### Requirement: Orphan Cleanup
-A background hosted service (`SandboxReaper`) SHALL periodically (every 30 seconds) list running containers with label `dotto-sandbox=true` and stop any that have exceeded `SandboxOptions.WallClockTimeout` since creation, then delete the container explicitly (idempotently) instead of relying solely on `AutoRemove`, because a container the daemon failed to auto-remove is no longer visible to the running-only sweep. The reaper SHALL NOT delete persistent storage; the `dotto-session-id` label is used only for logging.
+`sandboxd` SHALL run a background reaper that every 30 seconds lists running containers with label `dotto-sandbox=true` and stops any that have exceeded its configured `SANDBOX_WALL_CLOCK_TIMEOUT` since creation, then removes the container explicitly (idempotently) and clears the per-session scratch directory. The reaper SHALL NOT delete persistent caller storage; the `dotto-session-id` label is used for logging and scratch cleanup.
 
 #### Scenario: Reaper kills orphaned container
 - **WHEN** a sandbox container has been running for longer than `WallClockTimeout`
@@ -157,7 +157,7 @@ Sandbox containers SHALL use `SandboxOptions.DnsServers` (default `1.1.1.1`, `8.
 - **THEN** the sandbox still resolves public names through its configured resolvers
 
 ### Requirement: Sandbox Enable Toggle
-`SandboxOptions.Enabled` SHALL behave as a kill switch for the sandbox, not as a runtime failure mode. When it is false, the keyed `AIAgent` SHALL be constructed with no sandbox-backed tools, the prompt SHALL omit tool instructions, `ChatAssistant.Invoke()` SHALL NOT provision storage or create a container, and `SandboxReaper` SHALL NOT start.
+`SandboxOptions.Enabled` SHALL behave as a kill switch for the sandbox, not as a runtime failure mode. When it is false, the keyed `AIAgent` SHALL be constructed with no sandbox-backed tools, the prompt SHALL omit tool instructions, `ChatAssistant.Invoke()` SHALL NOT provision storage or create a container, and no sandbox daemon requests are made.
 
 #### Scenario: Sandbox disabled
 - **WHEN** `SandboxOptions.Enabled` is false
@@ -170,23 +170,13 @@ Sandbox containers SHALL use `SandboxOptions.DnsServers` (default `1.1.1.1`, `8.
 - **WHEN** a code path calls `EnsureStartedAsync` while the sandbox is disabled
 - **THEN** it fails with a message naming `Ai:Sandbox:Enabled=false` rather than "Sandbox is not initialized"
 
-### Requirement: API Reachability
-When `SandboxOptions.NetworkName` is set (the deployed topology), the bot SHALL reach the API over a
-per-session Unix socket at `{IpcBasePath}/{sessionId}/sandbox.sock`, bind-mounted into the container
-and named there by `SANDBOX_SOCKET`. No host port SHALL be published, and the bot SHALL NOT need to
-join the sandbox network. When `NetworkName` is unset (local development), the container SHALL
-publish port 8080 to a random loopback port and the bot SHALL reach it at `http://127.0.0.1:{port}`.
+### Requirement: Daemon Reachability
+The bot SHALL reach the sandbox API only through the `sandboxd` HTTP endpoint configured by `Ai:Sandbox:DaemonUrl` (default `http://sandboxd:8080`). No host ports SHALL be published by sandbox containers, and no per-session host IPC directories SHALL exist.
 
-#### Scenario: Production uses the socket
-- **WHEN** `Ai:Sandbox:NetworkName` is set
-- **THEN** no host port is published, the container joins that network, and the bot talks to the
-  per-session socket file
+#### Scenario: Production uses sandboxd
+- **WHEN** `Ai:Sandbox:DaemonUrl` is configured
+- **THEN** the bot sends ensure/execute/file/dispose requests to `sandboxd`, which acts on the Docker daemon
 
-#### Scenario: A stale socket is unlinked before it is bound
-- **WHEN** the container starts and the socket path already exists
-- **THEN** the old socket is removed before binding, so a reused session directory cannot fail the
-  server with `EADDRINUSE`
-
-#### Scenario: Development uses loopback
-- **WHEN** `Ai:Sandbox:NetworkName` is unset
-- **THEN** the sandbox is reachable only via `127.0.0.1` on a random published port
+#### Scenario: Development uses local sandboxd
+- **WHEN** the bot runs with the Development configuration
+- **THEN** `Ai:Sandbox:DaemonUrl` points at `http://localhost:8081`, the dev compose sandboxd

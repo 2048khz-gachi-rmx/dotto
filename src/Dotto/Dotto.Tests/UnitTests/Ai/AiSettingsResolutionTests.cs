@@ -160,27 +160,14 @@ public class AiSettingsResolutionTests
     }
 
     [Test]
-    public async Task SandboxIpcBasePath_DefaultsToThePlatformDirectory()
-    {
-        var configuration = Build(new FakeStore());
-
-        var sandbox = await configuration.GetAsync<SandboxOptions>(new InteractionScope(10, 20, 30));
-
-        sandbox.IpcBasePath.ShouldBe(new SandboxOptions().IpcBasePath);
-
-        if (!OperatingSystem.IsWindows())
-            sandbox.IpcBasePath.ShouldBe("/var/lib/dotto-sandbox-ipc");
-    }
-
-    [Test]
-    public async Task SandboxIpcBasePath_OverrideReachesTheEffectiveOptions()
+    public async Task SandboxDaemonUrl_OverrideReachesTheEffectiveOptions()
     {
         var configuration = Build(
             new FakeStore(),
-            new Dictionary<string, string?> { ["Ai:Sandbox:IpcBasePath"] = "/tmp/dotto-ipc-override" });
+            new Dictionary<string, string?> { ["Ai:Sandbox:DaemonUrl"] = "http://sandboxd-test:8080" });
 
         var sandbox = await configuration.GetAsync<SandboxOptions>(new InteractionScope(10, 20, 30));
 
-        sandbox.IpcBasePath.ShouldBe("/tmp/dotto-ipc-override");
+        sandbox.DaemonUrl.ShouldBe("http://sandboxd-test:8080");
     }
 }

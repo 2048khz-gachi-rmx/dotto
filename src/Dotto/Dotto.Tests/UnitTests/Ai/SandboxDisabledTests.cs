@@ -1,6 +1,4 @@
-﻿using Docker.DotNet;
-using Docker.DotNet.Models;
-using Dotto.Ai;
+﻿using Dotto.Ai;
 using System.Runtime.CompilerServices;
 using Dotto.Ai.AgentLoop;
 using Dotto.Ai.Agents;
@@ -62,7 +60,6 @@ public class SandboxDisabledTests
             sp,
             sp.GetRequiredService<IOptions<SandboxOptions>>(),
             _ => chatClient));
-        services.AddSingleton(Substitute.For<IDockerClient>());
         services.AddSingleton(Substitute.For<IDownloaderServiceFactory>());
         services.AddSingleton(Substitute.For<IMediaDownloader>());
         services.AddSingleton(Substitute.For<Dotto.MediaWorker.IMediaWorkerClient>());
@@ -70,16 +67,17 @@ public class SandboxDisabledTests
         return (services.BuildServiceProvider(), storageBase, chatClient);
     }
 
-    private static Sandbox CreateSandbox(bool enabled, string storageBase, out IDockerClient client)
+    private static Sandbox CreateSandbox(bool enabled, string storageBase)
     {
-        client = Substitute.For<IDockerClient>();
         var options = Options.Create(new SandboxOptions
         {
             Enabled = enabled,
-            StorageBasePath = storageBase
+            StorageBasePath = storageBase,
+            DaemonUrl = "http://127.0.0.1:1"
         });
+        var daemon = SandboxDaemonClient.Create(options.Value.DaemonUrl, null);
 
-        return new Sandbox(options, NullLogger<Sandbox>.Instance, client);
+        return new Sandbox(options, NullLogger<Sandbox>.Instance, daemon);
     }
 
     [Test]
@@ -162,7 +160,7 @@ public class SandboxDisabledTests
     {
         var storageBase = Path.Combine(
             Path.GetTempPath(), "dotto-sandbox-disabled-" + Guid.NewGuid().ToString("N"));
-        var sandbox = CreateSandbox(enabled: false, storageBase, out var client);
+        var sandbox = CreateSandbox(enabled: false, storageBase);
 
         try
         {
@@ -173,8 +171,6 @@ public class SandboxDisabledTests
             ex.Message.ShouldContain("Ai:Sandbox:Enabled=false");
 
             Directory.Exists(storageBase).ShouldBeFalse();
-            await client.Containers.DidNotReceive()
-                .CreateContainerAsync(Arg.Any<CreateContainerParameters>(), Arg.Any<CancellationToken>());
         }
         finally
         {
@@ -190,7 +186,7 @@ public class SandboxDisabledTests
     {
         var storageBase = Path.Combine(
             Path.GetTempPath(), "dotto-sandbox-disabled-" + Guid.NewGuid().ToString("N"));
-        var sandbox = CreateSandbox(enabled: false, storageBase, out var client);
+        var sandbox = CreateSandbox(enabled: false, storageBase);
 
         try
         {
@@ -199,8 +195,6 @@ public class SandboxDisabledTests
 
             ex.Message.ShouldContain("Ai:Sandbox:Enabled=false");
 
-            await client.Containers.DidNotReceive()
-                .CreateContainerAsync(Arg.Any<CreateContainerParameters>(), Arg.Any<CancellationToken>());
             Directory.Exists(storageBase).ShouldBeFalse();
         }
         finally
@@ -217,7 +211,7 @@ public class SandboxDisabledTests
     {
         var storageBase = Path.Combine(
             Path.GetTempPath(), "dotto-sandbox-enabled-" + Guid.NewGuid().ToString("N"));
-        var sandbox = CreateSandbox(enabled: true, storageBase, out _);
+        var sandbox = CreateSandbox(enabled: true, storageBase);
 
         try
         {
@@ -233,22 +227,6 @@ public class SandboxDisabledTests
             if (Directory.Exists(storageBase))
                 Directory.Delete(storageBase, true);
         }
-    }
-
-    [Test]
-    public async Task Reaper_WhenDisabled_DoesNotQueryDocker()
-    {
-        var client = Substitute.For<IDockerClient>();
-        var reaper = new SandboxReaper(
-            Options.Create(new SandboxOptions { Enabled = false }),
-            NullLogger<SandboxReaper>.Instance,
-            client);
-
-        await reaper.StartAsync(CancellationToken.None);
-        await reaper.StopAsync(CancellationToken.None);
-
-        await client.Containers.DidNotReceive()
-            .ListContainersAsync(Arg.Any<ContainersListParameters>(), Arg.Any<CancellationToken>());
     }
 
     [Test]

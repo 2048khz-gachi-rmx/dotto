@@ -58,12 +58,6 @@
       <ProjectReference Include="..\Dotto.FileUpload\Dotto.FileUpload.csproj" />
     </ItemGroup>
 
-    <!-- The sandbox server script is the other half of the response-size
-         contract, so the unit tests read/execute the real file. -->
-    <ItemGroup>
-      <None Include="..\..\sandbox-image\server.py" Link="sandbox-server.py" CopyToOutputDirectory="PreserveNewest" />
-    </ItemGroup>
-
     <!-- The shipped configuration is part of the sandbox runtime contract. -->
     <ItemGroup>
       <None Include="..\Dotto.Bot\appsettings.json" Link="appsettings.json" CopyToOutputDirectory="PreserveNewest" />

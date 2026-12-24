@@ -1,0 +1,21 @@
+#!/bin/sh
+# Exec wrapper installed as /usr/local/bin/dotto-exec in the sandbox image.
+# Usage: dotto-exec <pgid-file> <command>
+#
+# Runs the command under a shell (full pipeline/glob/&& syntax) in its own
+# session and process group, recording the group leader's PID so sandboxd can
+# kill the whole tree on timeout, cancellation, or quota breach.
+#
+# fd 3 preserves the command's stderr while setsid's own diagnostics are
+# discarded (setsid prints a message when its child is killed).
+set -u
+
+pgid_file="$1"
+shift
+
+exec setsid -w sh -c '
+  echo "$$" > "$1"
+  shift
+  exec 2>&3
+  exec sh -c "$1"
+' sh "$pgid_file" "$1" 3>&2 2>/dev/null

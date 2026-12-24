@@ -1,7 +1,7 @@
 # sandbox-security Specification
 
 ## Purpose
-Hardens sandbox containers against breakout and privilege escalation, prevents credential leakage between bot and sandbox, confines file paths to the sandbox namespace, and adds a docker-socket-protector sidecar to limit the bot's Docker API access. The threat model these guarantees assume is recorded in `design.md`.
+Hardens sandbox containers against breakout and privilege escalation, prevents credential leakage between bot and sandbox, confines file paths to the sandbox namespace, and keeps Docker API access out of the bot by routing lifecycle operations through the fixed-policy `sandboxd` sidecar.
 
 ## Requirements
 
@@ -26,48 +26,32 @@ Every sandbox container SHALL be created with the following security settings:
 - **THEN** the Docker socket is NOT mounted in the container
 
 ### Requirement: Credential Isolation
-The sandbox container SHALL NOT have access to the Discord bot token, the yt-dlp cookies file, database credentials, S3 access keys, or LLM API keys. Its environment SHALL contain only:
-- `SANDBOX_TOKEN` — the random per-container API token
-- `SANDBOX_STORAGE_QUOTA_MB` — the persistent-storage quota
-- `SANDBOX_SOCKET` — the socket path inside the container, only when the Unix-socket transport is used
+The sandbox container SHALL NOT have access to the Discord bot token, the yt-dlp cookies file, database credentials, S3 access keys, LLM API keys, or any sandbox token. Its environment SHALL be empty: no control-plane token or socket path exists because there is no control plane inside the sandbox.
 
-#### Scenario: Only sandbox-owned environment variables
+#### Scenario: No sandbox-owned environment variables
 - **WHEN** a sandbox container is created
-- **THEN** its environment contains `SANDBOX_TOKEN` and `SANDBOX_STORAGE_QUOTA_MB`, plus `SANDBOX_SOCKET` when it listens on a socket
+- **THEN** its environment contains no secrets (no `SANDBOX_TOKEN`, no `SANDBOX_SOCKET`)
 
 #### Scenario: Bot secrets never enter the sandbox
 - **WHEN** the bot configures a sandbox container
 - **THEN** it does not pass the bot token, cookies path, connection string, or S3 credentials
 
-### Requirement: Token Authentication
-Every sandbox request SHALL require `X-Sandbox-Token`. The token SHALL be generated randomly per container, compared in constant time, and discarded with the container. An unconfigured token SHALL fail closed (HTTP 503).
+### Requirement: No In-Sandbox Control Plane
+Sandbox containers SHALL NOT run an HTTP control server. They SHALL be driven exclusively through `sandboxd` (Docker exec and file transfer) as the unprivileged image user, so commands and the control plane share no process, socket, or token. Optional `Ai:Sandbox:Token` SHALL authenticate the bot to `sandboxd` over the private network.
 
-#### Scenario: Wrong token rejected
-- **WHEN** a request supplies a token that does not match the container's token
-- **THEN** the sandbox responds with HTTP 401 and executes nothing
+#### Scenario: No control process in the sandbox
+- **WHEN** a sandbox container is inspected
+- **THEN** PID 1 is `sleep infinity` and no HTTP listener or Python control server exists inside it
 
-#### Scenario: Token is unique per container
-- **WHEN** two sandbox containers are created
-- **THEN** each has a different `SANDBOX_TOKEN`
+### Requirement: Docker Socket Containment
+The bot SHALL NOT have access to the Docker socket or a Docker API client. Only the `sandboxd` sidecar SHALL hold `/var/run/docker.sock`, and it SHALL expose only a fixed typed API (`ensure`, `execute`, `file` get/put, `dispose`) with a hardcoded container template. Clients SHALL NOT be able to supply container configuration (image, binds, privileges, capabilities, network, runtime). Image pulls SHALL NOT be exposed; the sandbox image is pre-pulled by a separate compose service.
 
-### Requirement: Docker Socket Protection
-The bot SHALL communicate with the Docker daemon through `docker-socket-protector`, which SHALL whitelist only the following Docker API endpoints:
-- `POST /containers/create`
-- `POST /containers/{id}/start`
-- `GET /containers/{id}/json`
-- `GET /containers/json`
-- `GET /info` — read-only, so the startup probe can see which runtimes the daemon offers
-- `DELETE /containers/{id}`
-- `POST /containers/{id}/stop`
-
-Docker exec endpoints are NOT whitelisted — the bot communicates with sandboxes via HTTP (the Python server), not Docker exec. Image pulls are NOT whitelisted; the sandbox image SHALL be pre-pulled by a separate compose service before the bot starts.
-
-#### Scenario: Unauthorized endpoint rejected
-- **WHEN** the bot attempts to call `POST /images/create` (pull image)
-- **THEN** the socket protector rejects the request
+#### Scenario: Bot has no Docker access
+- **WHEN** the deployment stack is inspected
+- **THEN** the bot container has no Docker socket volume and no `DOCKER_HOST`, and only `sandboxd` mounts `/var/run/docker.sock`
 
 ### Requirement: Network Isolation
-Sandbox containers SHALL be attached to the dedicated `sandbox` network, not the network carrying the bot's backend services. Inter-container communication on that network SHALL be disabled (`enable_icc=false`), so one sandbox cannot reach another. The socket-protector SHALL live on a separate internal network and SHALL NOT be reachable from sandboxes, directly, through the bridge gateway, or through a published host port.
+Sandbox containers SHALL be attached to the dedicated `sandbox` network, not the network carrying the bot's backend services. Inter-container communication on that network SHALL be disabled (`enable_icc=false`), so one sandbox cannot reach another. `sandboxd` SHALL live on a separate internal network and SHALL NOT be reachable from sandboxes, directly, through the bridge gateway, or through a published host port.
 
 #### Scenario: Sandbox cannot reach backend services
 - **WHEN** a sandbox container is created in production
@@ -75,14 +59,14 @@ Sandbox containers SHALL be attached to the dedicated `sandbox` network, not the
 
 #### Scenario: Sandbox cannot reach the Docker proxy
 - **WHEN** a sandbox container is created
-- **THEN** it has no route to the socket-protector, including via the bridge gateway
+- **THEN** it has no route to sandboxd, including via the bridge gateway
 
 #### Scenario: Sandboxes cannot reach each other
 - **WHEN** two sandbox containers run on the `sandbox` network
 - **THEN** neither can open a connection to the other, because inter-container communication is off
 
 ### Requirement: Egress Containment
-Sandboxes SHALL have outbound internet access (curl, package-free searches) but SHALL NOT reach the host, the LAN, link-local/metadata addresses, CGNAT ranges, the socket-protector, or other containers' published ports.
+Sandboxes SHALL have outbound internet access (curl, package-free searches) but SHALL NOT reach the host, the LAN, link-local/metadata addresses, CGNAT ranges, sandboxd, or other containers' published ports.
 
 #### Scenario: Internet egress still works
 - **WHEN** a sandbox fetches a public URL
@@ -97,7 +81,7 @@ Sandboxes SHALL have outbound internet access (curl, package-free searches) but 
 - **THEN** the connection is dropped
 
 ### Requirement: Egress Filter Installation
-The `sandbox` network SHALL pin a stable bridge name (`br-sandbox`) and explicit subnet so host rules can target it. A host-side filter SHALL drop non-public destinations and NEW host-bound connections on that bridge; same-bridge traffic SHALL be excluded because `br_netfilter` routes it through `FORWARD`. The filter SHALL be shipped as a compose sidecar (`sandbox-firewall`, host network + `NET_ADMIN`, image from `.docker/sandbox-egress/`) that applies the rules at startup and removes them on shutdown, so the stack is self-contained and survives restarts. PostgreSQL SHALL be published on `127.0.0.1` only. The rules are IPv4-only, so the sandbox network SHALL keep IPv6 disabled; enabling it removes the containment.
+The `sandbox` network SHALL pin a stable bridge name (`br-sandbox`) and explicit subnet so host rules can target it. A host-side filter SHALL drop non-public destinations and NEW host-bound connections on that bridge; same-bridge traffic SHALL be excluded because `br_netfilter` routes it through `FORWARD`. The filter SHALL be shipped as a compose sidecar (`egress-firewall`, host network + `NET_ADMIN`, image from `deploy/sandbox-egress/`) that applies the rules at startup and removes them on shutdown, so the stack is self-contained and survives restarts. PostgreSQL SHALL be published on `127.0.0.1` only. The rules are IPv4-only, so the sandbox network SHALL keep IPv6 disabled; enabling it removes the containment.
 
 #### Scenario: Bot can still reach the sandbox API
 - **WHEN** the bot calls the sandbox API over the shared bridge
@@ -105,10 +89,10 @@ The `sandbox` network SHALL pin a stable bridge name (`br-sandbox`) and explicit
 
 #### Scenario: Egress filter is owned by the stack
 - **WHEN** the compose stack is started
-- **THEN** the `sandbox-firewall` sidecar applies the rules without any host unit or manual step
+- **THEN** the `egress-firewall` sidecar applies the rules without any host unit or manual step
 
 #### Scenario: Filter is re-applied on restart
-- **WHEN** the `sandbox-firewall` container restarts
+- **WHEN** the `egress-firewall` container restarts
 - **THEN** it re-applies the rules before exiting or idling
 
 #### Scenario: Missing egress filter degrades safely

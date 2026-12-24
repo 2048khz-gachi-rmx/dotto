@@ -1,4 +1,3 @@
-using Docker.DotNet;
 using Dotto.Ai.Agents;
 using Dotto.Ai.Agents.Base;
 using Dotto.Ai.Agents.ChatAssistant;
@@ -53,22 +52,10 @@ public static class DependencyInjection
     {
         services.AddOptions<SandboxOptions>()
             .BindConfiguration("Ai:Sandbox")
-            // The binder appends to a pre-populated list, so keep the property empty and
-            // apply defaults here; this also makes a configured list replace the defaults.
-            .PostConfigure(o =>
-            {
-                o.DnsServers = o.DnsServers.Count == 0
-                    ? ["1.1.1.1", "8.8.8.8"]
-                    : o.DnsServers.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            })
             .ValidateDataAnnotations()
             .Validate(
-                o => o.MemoryMb > o.WorkTmpfsMb,
-                "Ai:Sandbox:MemoryMb must be larger than Ai:Sandbox:WorkTmpfsMb " +
-                "(tmpfs pages count against the container memory cgroup).")
-            .Validate(
-                o => o.DnsServers.All(ip => System.Net.IPAddress.TryParse(ip, out _)),
-                "Ai:Sandbox:DnsServers must contain only IP addresses.")
+                o => Uri.TryCreate(o.DaemonUrl, UriKind.Absolute, out _),
+                "Ai:Sandbox:DaemonUrl must be an absolute http(s) URL for the sandboxd sidecar.")
             .ValidateOnStart();
     }
 
@@ -81,25 +68,26 @@ public static class DependencyInjection
 
         services.AddSingleton(provider => provider.GetRequiredService<IOptions<ImageOptions>>().Value);
 
-        // Stateless, with one pooled connection handler each: the per-run budget belongs to the
-        // scoped inbox.
+        // Stateless, with one pooled connection handler each: the per-run pending queue belongs
+        // to the scoped inbox.
         services.AddSingleton<ImagePipeline>();
         services.AddSingleton<HttpImageFetcher>();
 
-        // Scoped: the budget and the pending queue are per invocation.
-        services.AddScoped(provider => new ImageInbox(
-            provider.GetRequiredService<ImageOptions>().MaxImagesPerInvocation));
+        // Scoped: the pending queue is per invocation.
+        services.AddScoped(_ => new ImageInbox());
         services.AddScoped<ITriggeringImageLoader, TriggeringImageLoader>();
     }
 
-    private static void RegisterSandboxServices(IServiceCollection services)    {
-        // Singleton: DockerClient is thread-safe and pools connections.
-        services.AddSingleton<IDockerClient>(_ => new DockerClientBuilder().Build());
-
+    private static void RegisterSandboxServices(IServiceCollection services)
+    {
+        // Singleton: the daemon client is stateless and pools connections. The bot
+        // never talks to the Docker daemon itself; sandboxd does.
+        services.AddSingleton(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<SandboxOptions>>().Value;
+            return SandboxDaemonClient.Create(options.DaemonUrl, options.Token);
+        });
         services.AddScoped<ISandbox, Sandbox.Sandbox>();
-        services.AddHostedService<SandboxIpcSweeper>();
-        services.AddHostedService<SandboxRuntimeProbe>();
-        services.AddHostedService<SandboxReaper>();
     }
 
     private static void RegisterPromptTemplates(IServiceCollection services)
