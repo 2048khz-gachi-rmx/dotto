@@ -34,11 +34,15 @@ cp .env.example .env
 2. Edit the `.env` file: put your Discord token and change the PostgreSQL password. The
    remaining values are optional.
 
-3. `docker compose up -d`
+3. `docker compose up -d` — or, if you want the AI sandbox as well, run
+   `docker compose --profile sandbox up -d` instead.
 
-This starts the bot, Postgres, the media worker, and its always-on egress
-firewall, and nothing else. The optional features below are enabled through
-`.env`; only the AI sandbox also needs extra compose services.
+Without the profile this starts the bot, Postgres, the media worker, and its
+always-on egress firewall, and nothing else. With `--profile sandbox` it also
+starts `sandboxd` and pre-pulls the sandbox image; without it, sandbox tool calls
+fail with "sandbox failed to start". Use the same `--profile sandbox` flag for
+`down` and upgrades too. The other optional features below are enabled through
+`.env`.
 
 ### Media worker
 
@@ -124,16 +128,11 @@ The sandbox gives the assistant shell, download and ffmpeg tools that run in
 short-lived containers. It is an optional feature that adds two compose services:
 `sandboxd` (the only process with the Docker socket; the bot talks to it through a
 typed API and has no Docker client itself) and a one-shot sandbox image pre-pull.
-The sandbox bridge shares the always-on `egress-firewall` service.
-
-```sh
-docker compose --profile sandbox up -d
-```
+The sandbox bridge shares the always-on `egress-firewall` service. Start it by
+adding `--profile sandbox` to the compose command from step 3 (and to `down` and
+upgrades, since `docker compose down` does not stop profile services).
 
 Keep `Ai__Sandbox__Enabled` at its default (`true`).
-`docker compose down` does not stop profile services, so use the same `--profile sandbox` flag
-when stopping or upgrading the stack. If you deployed with the previous
-all-in-one compose, add `--profile sandbox` to both commands from now on.
 
 Choose the sandbox runtime:
 

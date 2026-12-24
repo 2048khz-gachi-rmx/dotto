@@ -182,9 +182,14 @@ case "${1:---apply}" in
         fi
         apply_rules
         log "egress containment active on ${BRIDGES[*]}"
+        # Re-apply periodically: iptables rules are global, so removing an old
+        # firewall container (or a host flush) can delete ours out from under us.
         while :; do
-            sleep 3600 &
+            sleep 15 &
             wait $! || true
+            if ! apply_rules; then
+                log "warning: failed to re-apply rules"
+            fi
         done
         ;;
     *)
