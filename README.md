@@ -41,7 +41,8 @@ Without the profile this starts the bot, Postgres, the media worker, and its
 always-on egress firewall, and nothing else. With `--profile sandbox` it also
 starts `sandboxd` and pre-pulls the sandbox image; without it, sandbox tool calls
 fail with "sandbox failed to start". Use the same `--profile sandbox` flag for
-`down` and upgrades too. The other optional features below are enabled through
+every compose command — `pull`, `down`, upgrades — because profile services are
+invisible without it. The other optional features below are enabled through
 `.env`.
 
 ### Media worker
