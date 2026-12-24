@@ -33,9 +33,6 @@ public class ImageTools(
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
             throw new ToolFailureException($"`{url}` is not an absolute URL.");
 
-        if (!inbox.TryReserve(out var reason))
-            throw new ToolFailureException($"Not reading `{uri.Host}`: {reason}.");
-
         try
         {
             var fetched = await fetcher.FetchAsync(uri, ct);
@@ -52,7 +49,6 @@ public class ImageTools(
         }
         catch (Exception exception) when (exception is ImageFetchException or ImageRejectedException)
         {
-            inbox.Release();
             throw new ToolFailureException(exception.Message);
         }
     }
@@ -72,9 +68,6 @@ public class ImageTools(
                 "Invalid file path: path must be a sandbox-relative /work/... or /storage/... path " +
                 "and must not contain '..' or a NUL character.");
         }
-
-        if (!inbox.TryReserve(out var reason))
-            throw new ToolFailureException($"Not reading `{sandboxPath}`: {reason}.");
 
         try
         {
@@ -100,8 +93,6 @@ public class ImageTools(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            // Nothing reached the run, so the attempt must not spend the budget or block a retry.
-            inbox.Release();
             throw exception as ToolFailureException ?? new ToolFailureException(exception.Message);
         }
     }
@@ -185,12 +176,6 @@ public sealed class TriggeringImageLoader(ImageInbox inbox, HttpImageFetcher fet
                 continue;
             }
 
-            if (!inbox.TryReserve(out var reason))
-            {
-                notes.Add($"`{image.Label}` was not attached: {reason}.");
-                continue;
-            }
-
             try
             {
                 var fetched = await fetcher.FetchAsync(uri, cancellationToken);
@@ -202,7 +187,6 @@ public sealed class TriggeringImageLoader(ImageInbox inbox, HttpImageFetcher fet
             }
             catch (Exception exception) when (exception is ImageFetchException or ImageRejectedException)
             {
-                inbox.Release();
                 notes.Add(exception.Message);
             }
         }

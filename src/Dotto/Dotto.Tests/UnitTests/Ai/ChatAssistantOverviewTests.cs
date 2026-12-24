@@ -186,7 +186,7 @@ public class ChatAssistantOverviewTests
             store,
             mcp,
             new SteeringRegistry(),
-            new ImageInbox(4));
+            new ImageInbox());
     }
 
     private static IPromptProvider PromptReturning(string text)

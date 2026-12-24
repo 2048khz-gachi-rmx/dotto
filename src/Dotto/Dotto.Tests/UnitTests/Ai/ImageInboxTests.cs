@@ -7,7 +7,7 @@ using Shouldly;
 namespace Dotto.Tests.UnitTests.Ai;
 
 /// <summary>
-/// The image inbox: one budget for the whole invocation and images that leave it exactly once.
+/// The image inbox: images that leave it exactly once.
 /// </summary>
 public class ImageInboxTests
 {
@@ -20,44 +20,9 @@ public class ImageInboxTests
         1);
 
     [Test]
-    public void Reserve_SpendsTheBudgetOnce()
-    {
-        var inbox = new ImageInbox(2);
-
-        inbox.TryReserve(out _).ShouldBeTrue();
-        inbox.Remaining.ShouldBe(1);
-        inbox.TryReserve(out _).ShouldBeTrue();
-        inbox.Remaining.ShouldBe(0);
-        inbox.TryReserve(out var reason).ShouldBeFalse();
-        inbox.Remaining.ShouldBe(0);
-        reason.ShouldNotBeNull().ShouldContain("limit");
-    }
-
-    [Test]
-    public void Release_ReturnsTheBudget()
-    {
-        var inbox = new ImageInbox(1);
-        inbox.TryReserve(out _).ShouldBeTrue();
-
-        inbox.Release();
-
-        inbox.Remaining.ShouldBe(1);
-        inbox.TryReserve(out _).ShouldBeTrue();
-    }
-
-    [Test]
-    public void Release_DoesNotExceedTheLimit()
-    {
-        var inbox = new ImageInbox(2);
-        inbox.Release();
-
-        inbox.Remaining.ShouldBe(2);
-    }
-
-    [Test]
     public void Drain_TakesEverythingOnce()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         inbox.Enqueue(Image("cat.png"));
         inbox.Enqueue(Image("dog.png"));
 
@@ -97,7 +62,7 @@ public class ImageInboxTests
     [Test]
     public void Hook_AddsNothingWhenTheInboxIsEmpty()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var hook = new ImageDeliveryHooks(inbox);
 
         hook.OnTurnCompleted(new AgentRun(), CancellationToken.None).ShouldBeNull();
@@ -106,7 +71,7 @@ public class ImageInboxTests
     [Test]
     public async Task Hook_AppendsTheImagesAfterTheToolMessage()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var hook = new ImageDeliveryHooks(inbox);
         var run = new AgentRun();
         run.Append(new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call-1", "loaded")]));

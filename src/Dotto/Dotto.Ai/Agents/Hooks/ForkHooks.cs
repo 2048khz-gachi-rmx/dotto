@@ -102,6 +102,11 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
         var envelope = new XElement("system",
             new XElement("note",
                 $"The conversation was replaced with stored session {sessionId} at the user's request."),
+            new XElement("sandbox",
+                "The sandbox is still this run's: /work/ from the earlier session was wiped when that " +
+                "session ended, and only /storage/ persists, so files under /work/ mentioned in the " +
+                "restored history no longer exist unless recreated. Check with ls or recreate them " +
+                "instead of assuming they are there."),
             new XElement("replaced",
                 listing.Length > 0 ? listing.ToString() : "(nothing of substance)"));
 

@@ -33,7 +33,6 @@ public class ImageOptionsTests
 
         options.MaxBytes.ShouldBe(5 * 1024 * 1024);
         options.MaxDimension.ShouldBe(2048);
-        options.MaxImagesPerInvocation.ShouldBe(4);
         options.MaxSourcePixels.ShouldBe(50_000_000);
         options.FetchTimeout.ShouldBe(TimeSpan.FromSeconds(15));
         options.MaxRedirects.ShouldBe(3);
@@ -49,7 +48,6 @@ public class ImageOptionsTests
         options.MaxRedirects.ShouldBe(0);
     }
 
-    [TestCase("MaxImagesPerInvocation", "0")]
     [TestCase("MaxDimension", "1")]
     [TestCase("MaxBytes", "1")]
     [TestCase("FetchTimeout", "00:00:00")]

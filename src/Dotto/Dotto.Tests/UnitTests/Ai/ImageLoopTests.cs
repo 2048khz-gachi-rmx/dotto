@@ -47,7 +47,7 @@ public class ImageLoopTests
     [Test]
     public async Task AToolLoadedImage_ReachesTheNextRequest_AfterTheToolMessage()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var tools = new ImageTools(
             inbox,
             new ImagePipeline(new ImageOptions(), new NoWorker()),

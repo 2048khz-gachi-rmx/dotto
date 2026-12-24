@@ -36,7 +36,8 @@ internal sealed class ForkSessionTool(
         "Replace this conversation with the stored history of one of your earlier sessions. " +
         "Use it when the user asks to continue or resume an earlier session. Everything this run " +
         "produced is discarded — only the stored session and a notice of these messages remain — " +
-        "and the swap happens at the start of your next turn.")]
+        "and the swap happens at the start of your next turn. The sandbox /work/ from the earlier " +
+        "session is gone; only /storage/ files persist across sessions.")]
     public async Task<string> ForkSession(
         [Description("The six-character session id from the earlier answer's footer.")]
         string sessionId,

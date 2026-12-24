@@ -66,6 +66,9 @@ public class ForkHooksTests
         notice.Role.ShouldBe(ChatRole.User);
         notice.Text.ShouldContain("abc123");
         notice.Text.ShouldContain("what were we doing?");
+        notice.Text.ShouldContain("/work/");
+        notice.Text.ShouldContain("wiped");
+        notice.Text.ShouldContain("/storage/");
 
         feature.HasPending.ShouldBeFalse();
         feature.HasForked.ShouldBeTrue();

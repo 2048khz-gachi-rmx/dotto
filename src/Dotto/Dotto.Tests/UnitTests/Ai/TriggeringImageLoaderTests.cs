@@ -22,7 +22,7 @@ public class TriggeringImageLoaderTests
     [Test]
     public async Task ValidImage_BecomesContent()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var loader = Loader(inbox, new ImageHandler(ImageProbeTests.Png(64, 48)));
 
         var batch = await loader.LoadAsync(
@@ -31,13 +31,12 @@ public class TriggeringImageLoaderTests
         batch.Contents.Count.ShouldBe(1);
         batch.Contents[0].ShouldBeOfType<DataContent>().MediaType.ShouldBe("image/png");
         batch.Notes.ShouldBeEmpty();
-        inbox.Remaining.ShouldBe(3);
     }
 
     [Test]
     public async Task UnloadableAttachment_BecomesANote()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var loader = Loader(inbox, new ImageHandler("<html>gone</html>"u8.ToArray()));
 
         var batch = await loader.LoadAsync(
@@ -47,13 +46,12 @@ public class TriggeringImageLoaderTests
         batch.Notes.Count.ShouldBe(1);
         batch.Notes[0].ShouldContain("link.png");
         batch.Notes[0].ShouldContain("not a PNG");
-        inbox.Remaining.ShouldBe(4);
     }
 
     [Test]
     public async Task AnimatedAttachment_IsNotedAsOneFrame()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var worker = new StillWorker(frameCount: 9);
         var loader = Loader(inbox, new ImageHandler(ImageProbeTests.Gif(32, 32, 3, 0)), worker);
 
@@ -67,9 +65,9 @@ public class TriggeringImageLoaderTests
     }
 
     [Test]
-    public async Task OverBudgetAttachment_IsNotedRatherThanLoaded()
+    public async Task EveryAttachment_IsLoadedWithoutACountLimit()
     {
-        var inbox = new ImageInbox(1);
+        var inbox = new ImageInbox();
         var loader = Loader(inbox, new ImageHandler(ImageProbeTests.Png(8, 8)));
 
         var batch = await loader.LoadAsync(
@@ -78,10 +76,8 @@ public class TriggeringImageLoaderTests
             new TriggeringImage("b.png", "https://cdn.example.com/b.png")
         ], CancellationToken.None);
 
-        batch.Contents.Count.ShouldBe(1);
-        batch.Notes.Count.ShouldBe(1);
-        batch.Notes[0].ShouldContain("b.png");
-        batch.Notes[0].ShouldContain("limit");
+        batch.Contents.Count.ShouldBe(2);
+        batch.Notes.ShouldBeEmpty();
     }
 
     private sealed class ImageHandler(byte[] body) : HttpMessageHandler

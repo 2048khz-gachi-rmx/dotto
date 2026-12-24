@@ -26,7 +26,7 @@ public class ImageToolsTests
     [Test]
     public async Task Url_Success_QueuesTheImage()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var tools = UrlTools(inbox, new ImageHandler(ImageProbeTests.Png(40, 30)));
 
         var text = await tools.ReadImageFromUrl("https://cdn.example.com/cat.png", CancellationToken.None);
@@ -35,13 +35,12 @@ public class ImageToolsTests
         text.ShouldContain("40x30");
         inbox.Pending.Count.ShouldBe(1);
         inbox.Pending[0].Label.ShouldBe("cat.png");
-        inbox.Remaining.ShouldBe(3);
     }
 
     [Test]
     public async Task Url_NonImage_IsAFailureAndSpendsNothing()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var tools = UrlTools(inbox, new ImageHandler("<html>nope</html>"u8.ToArray()));
 
         var exception = await Should.ThrowAsync<ToolFailureException>(
@@ -49,13 +48,12 @@ public class ImageToolsTests
 
         exception.Message.ShouldContain("not a PNG, JPEG, WebP or GIF");
         inbox.Pending.ShouldBeEmpty();
-        inbox.Remaining.ShouldBe(4);
     }
 
     [Test]
     public async Task Url_PrivateTarget_IsAFailure()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var handler = new ThrowingHandler(new HttpRequestException(
             "cdn.example.com resolved to a non-public address; the connection was refused."));
         var tools = UrlTools(inbox, handler);
@@ -70,7 +68,7 @@ public class ImageToolsTests
     [Test]
     public async Task Url_ReadTwice_LoadsAgain()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var handler = new ImageHandler(ImageProbeTests.Png(10, 10));
         var tools = UrlTools(inbox, handler);
 
@@ -80,7 +78,6 @@ public class ImageToolsTests
 
         second.ShouldContain("cat.png");
         inbox.Pending.Count.ShouldBe(2);
-        inbox.Remaining.ShouldBe(2);
         ((ImageHandler)handler).Requests.ShouldBe(2);
     }
 
@@ -94,36 +91,18 @@ public class ImageToolsTests
 
         second.ShouldContain("a.png");
         inbox.Pending.Count.ShouldBe(2);
-        inbox.Remaining.ShouldBe(2);
         container.Reads.ShouldBe(2);
-    }
-
-    [Test]
-    public async Task Url_BudgetExhausted_RefusesWithoutFetching()
-    {
-        var inbox = new ImageInbox(1);
-        var handler = new ImageHandler(ImageProbeTests.Png(10, 10));
-        var tools = UrlTools(inbox, handler);
-
-        await tools.ReadImageFromUrl("https://cdn.example.com/a.png", CancellationToken.None);
-
-        var exception = await Should.ThrowAsync<ToolFailureException>(
-            () => tools.ReadImageFromUrl("https://cdn.example.com/b.png", CancellationToken.None));
-
-        exception.Message.ShouldContain("limit of 1 images");
-        ((ImageHandler)handler).Requests.ShouldBe(1);
     }
 
     [Test]
     public async Task Url_RelativeUrl_IsAFailure()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var tools = UrlTools(inbox, new ImageHandler([]));
 
         await Should.ThrowAsync<ToolFailureException>(
             () => tools.ReadImageFromUrl("/a.png", CancellationToken.None));
 
-        inbox.Remaining.ShouldBe(4);
     }
 
     [Test]
@@ -147,7 +126,6 @@ public class ImageToolsTests
             () => tools.ReadImageFromSandbox("/work/downloads/missing.png", CancellationToken.None));
 
         exception.Message.ShouldContain("File not found");
-        inbox.Remaining.ShouldBe(4);
         inbox.Pending.ShouldBeEmpty();
     }
 
@@ -162,7 +140,6 @@ public class ImageToolsTests
                 () => tools.ReadImageFromSandbox(path, CancellationToken.None));
         }
 
-        inbox.Remaining.ShouldBe(4);
     }
 
     [Test]
@@ -174,13 +151,12 @@ public class ImageToolsTests
             () => tools.ReadImageFromSandbox("/work/big.png", CancellationToken.None));
 
         exception.Message.ShouldContain("too large");
-        inbox.Remaining.ShouldBe(4);
     }
 
     [Test]
     public async Task Sandbox_SandboxStartFailure_IsReported()
     {
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var sandbox = Substitute.For<ISandbox>();
         sandbox.EnsureStartedAsync(Arg.Any<CancellationToken>())
             .Returns(Task.FromException<ISandboxContainer>(new InvalidOperationException("no docker")));
@@ -190,7 +166,6 @@ public class ImageToolsTests
             () => tools.ReadImageFromSandbox("/work/a.png", CancellationToken.None));
 
         exception.Message.ShouldBe(SandboxToolMessages.StartFailed);
-        inbox.Remaining.ShouldBe(4);
     }
 
     [Test]
@@ -210,7 +185,7 @@ public class ImageToolsTests
         var sandbox = Substitute.For<ISandbox>();
         sandbox.EnsureStartedAsync(Arg.Any<CancellationToken>()).Returns(container);
 
-        var inbox = new ImageInbox(4);
+        var inbox = new ImageInbox();
         var tools = new ImageTools(inbox, Pipeline(), new HttpImageFetcher(Options), sandbox);
         return (inbox, tools, container);
     }
@@ -242,9 +217,6 @@ public class ImageToolsTests
         public int Reads { get; private set; }
 
         public string ContainerId => "stub";
-        public SandboxEndpoint Endpoint { get; } = SandboxEndpoint.FromUri(new Uri("http://127.0.0.1:1"));
-
-        public Task<bool> PingAsync(CancellationToken ct) => Task.FromResult(true);
 
         public Task<SandboxExecuteResult> ExecuteAsync(
             string command, string cwd = "", string timeout = "", CancellationToken ct = default) =>

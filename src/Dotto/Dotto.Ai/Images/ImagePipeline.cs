@@ -20,10 +20,6 @@ public class ImageOptions
     [Range(64, 8192)]
     public int MaxDimension { get; set; } = 2048;
 
-    /// <summary>Images one invocation may load, triggering attachments included.</summary>
-    [Range(1, 32)]
-    public int MaxImagesPerInvocation { get; set; } = 4;
-
     /// <summary>Width times height above which an image is refused without decoding it.</summary>
     [Range(1_000_000, long.MaxValue)]
     public long MaxSourcePixels { get; set; } = 50_000_000;
@@ -110,47 +106,16 @@ public sealed record LoadedImage(
 }
 
 /// <summary>
-/// The images one invocation may still load, and the ones waiting to be appended to the run.
+/// The images waiting to be appended to the run.
 /// <para>
-/// Scoped, one per invocation. The budget is shared with the triggering message's attachments, so
-/// four attachments plus four tool calls cannot put eight images in front of the model.
+/// Scoped, one per invocation.
 /// </para>
 /// </summary>
-public sealed class ImageInbox(int limit)
+public sealed class ImageInbox
 {
     private readonly List<LoadedImage> _pending = [];
 
-    /// <summary>Images this invocation may still take, triggering attachments included.</summary>
-    public int Remaining { get; private set; } = limit;
-
-    public int Limit { get; } = limit;
-
     public IReadOnlyList<LoadedImage> Pending => _pending;
-
-    /// <summary>Claims one image of the budget.</summary>
-    /// <param name="reason">Why the claim failed, when it did.</param>
-    public bool TryReserve(out string? reason)
-    {
-        if (Remaining <= 0)
-        {
-            reason = $"this run's limit of {Limit} images has been reached";
-            return false;
-        }
-
-        Remaining--;
-        reason = null;
-        return true;
-    }
-
-    /// <summary>
-    /// Releases a claim for an image that turned out to be unloadable, so a failed attempt does
-    /// not spend the budget or block a retry.
-    /// </summary>
-    public void Release()
-    {
-        if (Remaining < Limit)
-            Remaining++;
-    }
 
     /// <summary>Queues a loaded image for the next delivery point.</summary>
     public void Enqueue(LoadedImage image) => _pending.Add(image);
@@ -202,7 +167,7 @@ public static class ImageMessages
 /// The one path bytes take into a run: sniff, judge from the header, normalize only when the bytes
 /// cannot be sent as they are, and hand back content plus the note the model needs.
 /// <para>
-/// Stateless, so it is a singleton: the per-run budget lives in <see cref="ImageInbox"/>,
+/// Stateless, so it is a singleton: the per-run pending queue lives in <see cref="ImageInbox"/>,
 /// and every decode happens in the media worker, never here.
 /// </para>
 /// </summary>
