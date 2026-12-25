@@ -44,7 +44,7 @@ public static class DependencyInjection
 
     private static void AddMessageListeners(this IServiceCollection services)
     {
-        services.AddScoped<AiSteeringProcessor>();
+        services.AddScoped<AiMessageProcessor>();
         services.AddScoped<MessageUrlDownload>();
         services.AddScoped<MessageDownloadReactionProcessor>();
         services.AddScoped<MessageDownloadExecutor>();

@@ -49,7 +49,7 @@ public static class SessionOverviewRenderer
             // Stated before the body: a per-file cap truncates the tail, and the reader must still
             // learn that the full conversation is not in this file.
             "This is an abbreviated overview; the session's full conversation is not stored in this file.",
-            $"It is in the bot's database and can be continued with the ForkSession tool using ID `{overview.SessionId}`.",
+            $"It is in the bot's database and can be continued when a user replies to one of this session's answers in Discord, or restored with the ForkSession tool using ID `{overview.SessionId}`.",
             string.Empty,
             "## Prompt",
             string.Empty,

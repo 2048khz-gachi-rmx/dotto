@@ -36,8 +36,9 @@ internal sealed class ForkSessionTool(
         "Replace this conversation with the stored history of one of your earlier sessions. " +
         "Use it when the user asks to continue or resume an earlier session. Everything this run " +
         "produced is discarded — only the stored session and a notice of these messages remain — " +
-        "and the swap happens at the start of your next turn. The sandbox /work/ from the earlier " +
-        "session is gone; only /storage/ files persist across sessions.")]
+        "and the swap happens at the start of your next turn. This run's /work/ is replaced with a " +
+        "hardlink view of the stored session's files (empty if that workspace was pruned); /storage/ " +
+        "is shared across your sessions.")]
     public async Task<string> ForkSession(
         [Description("The six-character session id from the earlier answer's footer.")]
         string sessionId,
@@ -56,20 +57,20 @@ internal sealed class ForkSessionTool(
         if (sessionId.Length != SessionIds.Length)
             return $"`{sessionId}` is not a session id; ids are {SessionIds.Length} characters.";
 
-        string? data;
+        StoredSessionHistory? stored;
         try
         {
-            data = await store.LoadAsync(authorId, sessionId, cancellationToken);
+            stored = await store.LoadAsync(authorId, sessionId, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             return $"Could not read stored sessions: {exception.Message}";
         }
 
-        if (data is null)
+        if (stored is null)
             return $"No stored session `{sessionId}` for this user.";
 
-        if (!SessionHistorySerializer.TryDeserialize(data, out var messages))
+        if (!SessionHistorySerializer.TryDeserialize(stored.Data, out var messages))
             return $"Stored session `{sessionId}` could not be read back; nothing was restored.";
 
         feature.PendingSessionId = sessionId;

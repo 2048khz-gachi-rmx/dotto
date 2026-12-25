@@ -15,11 +15,13 @@ internal sealed class SessionHistoryStore(
         dbContext.SessionHistories.AnyAsync(
             history => history.AuthorId == authorId && history.SessionId == sessionId, ct);
 
-    public Task<string?> LoadAsync(ulong authorId, string sessionId, CancellationToken ct = default) =>
+    public Task<StoredSessionHistory?> LoadAsync(
+        ulong authorId, string sessionId, CancellationToken ct = default) =>
         dbContext.SessionHistories
             .AsNoTracking()
             .Where(history => history.AuthorId == authorId && history.SessionId == sessionId)
-            .Select(history => history.Data)
+            .Select(history => new StoredSessionHistory(
+                history.AuthorId, history.SessionId, history.Data, history.CreatedOn))
             .FirstOrDefaultAsync(ct);
 
     public async Task<bool> SaveAsync(
@@ -67,6 +69,31 @@ internal sealed class SessionHistoryStore(
             if (dbContext.Entry(history).State != EntityState.Detached)
                 dbContext.Entry(history).State = EntityState.Detached;
         }
+    }
+
+    public async Task<bool> UpdateContinuationAsync(
+        ulong authorId,
+        string sessionId,
+        string data,
+        DateTime originalCreatedOn,
+        CancellationToken ct = default)
+    {
+        var updated = await dbContext.SessionHistories
+            .Where(row => row.AuthorId == authorId
+                          && row.SessionId == sessionId
+                          && row.CreatedOn == originalCreatedOn)
+            .ExecuteUpdateAsync(row => row.SetProperty(h => h.Data, data), ct);
+
+        if (updated == 0)
+        {
+            logger.LogWarning(
+                "Continuation of session {SessionId} of {AuthorId} from {CreatedOn:o} was refused; " +
+                "the stored row changed or is missing",
+                sessionId, authorId, originalCreatedOn);
+            return false;
+        }
+
+        return true;
     }
 
     private Task<bool> IsSameRunAsync(

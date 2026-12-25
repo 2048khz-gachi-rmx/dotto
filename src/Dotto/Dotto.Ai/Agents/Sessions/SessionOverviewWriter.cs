@@ -46,7 +46,12 @@ public sealed class SessionOverviewWriter(
         {
             SessionOverviewDirectory.Ensure(callerStorage);
 
-            var path = Path.Combine(SessionOverviewDirectory.SessionsPath(callerStorage), FileName(overview));
+            var directory = SessionOverviewDirectory.SessionsPath(callerStorage);
+            var path = Path.Combine(
+                directory,
+                overview.OverwriteExistingFile
+                    ? ExistingOverviewFileName(directory, overview.SessionId) ?? FileName(overview)
+                    : FileName(overview));
             var content = ClipToBytes(SessionOverviewRenderer.Render(overview), settings.SessionOverviewMaxBytes);
 
             await WriteAtomicallyAsync(path, content, cancellationToken);
@@ -67,6 +72,29 @@ public sealed class SessionOverviewWriter(
         string.Create(
             CultureInfo.InvariantCulture,
             $"{overview.StartedUtc:yyyy-MM-dd-HH.mm.ss}-{overview.SessionId}.md");
+
+    /// <summary>The existing overview filename for a session id, if one is present.</summary>
+    private static string? ExistingOverviewFileName(string directory, string sessionId)
+    {
+        try
+        {
+            if (!Directory.Exists(directory))
+                return null;
+
+            var suffix = $"-{sessionId}.md";
+            return Directory.EnumerateFiles(directory)
+                .Select(Path.GetFileName)
+                .Where(name => name is not null
+                               && OverviewFileName.IsMatch(name)
+                               && name.EndsWith(suffix, StringComparison.Ordinal))
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
 
     private static async Task WriteAtomicallyAsync(
         string path, string content, CancellationToken cancellationToken)

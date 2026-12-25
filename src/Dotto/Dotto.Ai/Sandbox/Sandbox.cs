@@ -34,7 +34,8 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
 
     public ISandboxContainer? Container { get; private set; }
 
-    public async Task<SandboxMetadata> InitializeAsync(string sessionId, ulong callerId, CancellationToken ct)
+    public async Task<SandboxMetadata> InitializeAsync(
+        string sessionId, ulong callerId, CancellationToken ct, string? forkFromSessionId = null)
     {
         ThrowIfDisabled();
 
@@ -56,7 +57,7 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
                 UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute);
         }
 
-        _metadata = new SandboxMetadata(sessionId, callerId, storageDir);
+        _metadata = new SandboxMetadata(sessionId, callerId, storageDir, forkFromSessionId);
 
         SessionOverviewDirectory.Ensure(storageDir);
 
@@ -81,7 +82,11 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
         try
         {
             var containerId = await daemon.EnsureAsync(
-                meta.SessionId, meta.CallerId, _options.ContainerStartTimeout, ct);
+                meta.SessionId,
+                meta.CallerId,
+                _options.ContainerStartTimeout,
+                ct,
+                meta.ForkFromSessionId);
 
             _containerStarted = true;
             Container = new SandboxContainer(daemon, meta.SessionId, containerId);
@@ -90,6 +95,13 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
                 "Sandbox ready for session {SessionId} (container: {ContainerId})",
                 meta.SessionId, containerId);
             return Container;
+        }
+        catch (SandboxHttpException exception) when (exception.StatusCode == 409)
+        {
+            // Busy means the source session (or our own key) is already in use; sandboxd refused
+            // before starting anything. Disposing by session id here could tear down a target
+            // that is legitimately running, so surface the conflict as-is.
+            throw;
         }
         catch
         {
@@ -100,6 +112,18 @@ internal sealed class Sandbox(IOptions<SandboxOptions> options,
             await TryDisposeAsync(meta.SessionId);
             throw;
         }
+    }
+
+    public async Task ReplaceWorkFromAsync(string forkFromSessionId, CancellationToken ct)
+    {
+        ThrowIfDisabled();
+
+        await using var _ = await _lifecycleGate.CaptureWaitAsync(ct);
+        ThrowIfDisposed();
+
+        var meta = Metadata;
+        await daemon.EnsureAsync(
+            meta.SessionId, meta.CallerId, _options.ContainerStartTimeout, ct, forkFromSessionId);
     }
 
     /// <summary>Stops the container through sandboxd. Idempotent.</summary>

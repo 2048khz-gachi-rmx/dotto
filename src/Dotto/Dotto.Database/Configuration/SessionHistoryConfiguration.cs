@@ -20,6 +20,7 @@ public class SessionHistoryConfiguration : IEntityTypeConfiguration<SessionHisto
             .IsRequired()
             .HasColumnType("jsonb");
 
+        // Same-author continuations update Data in place with WHERE CreatedOn = original CreatedOn.
         builder.Property(h => h.CreatedOn)
             .IsRequired();
     }

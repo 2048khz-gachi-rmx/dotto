@@ -26,7 +26,8 @@ public class ChatAssistant(
     ISessionHistoryStore sessionStore,
     IMcpToolProvider mcpToolProvider,
     SteeringRegistry steering,
-    ImageInbox imageInbox)
+    ImageInbox imageInbox,
+    ActiveSessionRegistry activeSessions)
 {
     private const string NoAnswerText =
         "The run stopped before producing an answer — it ran out of turns. Try a narrower request.";
@@ -36,25 +37,37 @@ public class ChatAssistant(
     {
         // The boundary already set this interaction's scope, so this is the same cached
         // snapshot the command handler resolved (no second query, no divergent values).
-        var settings = await configuration.GetCurrentAsync<AiSettings>(cancellationToken);
-        var options = sandboxOptions.Value;
-
-        context.SessionId = GenerateSessionId(context);
-        accessor.Set(context);
-
+        var continuation = context.Continuation;
+        SessionKey? claimedRunKey = null;
         var startTime = DateTime.UtcNow;
-        logger.LogInformation(
-            "Session {SessionId} started (caller: {CallerId}, channel: {ChannelId}, guild: {GuildId})",
-            context.SessionId, context.CallerId, context.ChannelId, context.GuildId);
-
-        // Storage eagerly, container lazily.
-        if (options.Enabled)
-            await sandbox.InitializeAsync(context.SessionId, context.CallerId, cancellationToken);
-
-        var state = new RunState();
+        var state = new RunState { StartTime = startTime };
         try
         {
-            return await RunAsync(context, settings, options, startTime, state, cancellationToken);
+            var settings = await configuration.GetCurrentAsync<AiSettings>(cancellationToken);
+            var options = sandboxOptions.Value;
+            var runKey = await ResolveRunKeyAsync(context, continuation, cancellationToken);
+            claimedRunKey = runKey;
+            context.SessionId = runKey.SessionId;
+            accessor.Set(context);
+
+            // Restored history goes before the triggering reply; the system prompt is inserted at
+            // the front later by ApplySystemPromptAsync, so the current prompt stays first.
+            if (continuation is { RestoredMessages.Count: > 0 } && context.Messages.Count > 0)
+                context.Messages.InsertRange(0, continuation.RestoredMessages);
+
+            logger.LogInformation(
+                "Session {SessionId} started (caller: {CallerId}, channel: {ChannelId}, guild: {GuildId})",
+                runKey.SandboxId, context.CallerId, context.ChannelId, context.GuildId);
+
+            // Storage eagerly, container lazily.
+            if (options.Enabled)
+                await sandbox.InitializeAsync(
+                    runKey.SandboxId,
+                    context.CallerId,
+                    cancellationToken,
+                    continuation?.ForkFromSessionId);
+
+            return await RunAsync(context, settings, options, startTime, state, runKey, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -66,8 +79,54 @@ public class ChatAssistant(
             if (state.Mcp is { } mcp)
                 await mcp.DisposeAsync();
 
-            Finish(context, state, startTime);
+            Finish(context, state, state.StartTime);
+
+            if (continuation is { } c)
+                activeSessions.Release(c.SourceKey);
+            if (claimedRunKey is { } runKey && (continuation is null || runKey != continuation.SourceKey))
+                activeSessions.Release(runKey);
         }
+    }
+
+    private async Task<SessionKey> ResolveRunKeyAsync(
+        ChatAssistantContext context,
+        SessionContinuation? continuation,
+        CancellationToken cancellationToken)
+    {
+        SessionKey runKey;
+        if (continuation is null)
+        {
+            var id = await SessionIds.MintAsync(
+                sessionStore, activeSessions, context.CallerId, cancellationToken);
+            runKey = new SessionKey(context.CallerId, id);
+        }
+        else if (continuation.RunKey is { } given)
+        {
+            runKey = given;
+        }
+        else if (context.CallerId == continuation.SourceKey.OwnerId)
+        {
+            runKey = continuation.SourceKey;
+        }
+        else
+        {
+            var id = await SessionIds.MintAsync(
+                sessionStore, activeSessions, context.CallerId, cancellationToken);
+            runKey = new SessionKey(context.CallerId, id);
+        }
+
+        // Continuation claims its source in the gateway processor; a direct caller (or a fresh
+        // run's minted id) is claimed here if nothing holds it yet.
+        if (!activeSessions.IsActive(runKey) && !activeSessions.TryClaim(runKey))
+            throw new InvalidOperationException(
+                $"Session {runKey.SandboxId} already has a run in flight.");
+
+        if (continuation is not null
+            && continuation.SourceKey != runKey
+            && !activeSessions.IsActive(continuation.SourceKey))
+            activeSessions.TryClaim(continuation.SourceKey);
+
+        return runKey;
     }
 
     private async Task<ChatAssistantResponse> RunAsync(
@@ -76,9 +135,10 @@ public class ChatAssistant(
         SandboxOptions options,
         DateTime startTime,
         RunState state,
+        SessionKey runKey,
         CancellationToken cancellationToken)
     {
-        var overview = await CreateOverviewAsync(context, state, startTime, cancellationToken);
+        var overview = await CreateOverviewAsync(context, state, startTime, runKey, cancellationToken);
         state.Overview = overview;
         context.Overview = overview;
 
@@ -111,7 +171,12 @@ public class ChatAssistant(
         var hooks = new List<IAgentLoopHooks>
         {
             new BudgetHooks(() => state.Progress!),
-            new ForkHooks(state.Fork)
+            new ForkHooks(
+                state.Fork,
+                options.Enabled
+                    ? (sourceId, ct) => sandbox.ReplaceWorkFromAsync(
+                        $"{context.CallerId}-{sourceId}", ct)
+                    : null)
         };
 
         if (steeringEnabled)
@@ -123,7 +188,12 @@ public class ChatAssistant(
         hooks.Add(new ImageDeliveryHooks(imageInbox));
 
         hooks.Add(new SessionHistoryHooks(
-            sessionStore, context.CallerId, overview.SessionId, state.CreatedUtc, logger));
+            sessionStore,
+            context.CallerId,
+            overview.SessionId,
+            state.CreatedUtc,
+            logger,
+            state.IsContinuationUpdate ? state.ContinuationOriginalCreatedOn : null));
 
         await new AgentLoopRunner(agentFactory.CreateChatClient(settings), run, hooks)
             .RunAsync(cancellationToken);
@@ -141,27 +211,45 @@ public class ChatAssistant(
             context.Messages.Insert(0, new ChatMessage(ChatRole.System, prompt));
     }
 
-    private async Task<SessionOverview> CreateOverviewAsync(
-        ChatAssistantContext context, RunState state, DateTime startTime, CancellationToken cancellationToken)
+    private Task<SessionOverview> CreateOverviewAsync(
+        ChatAssistantContext context,
+        RunState state,
+        DateTime startTime,
+        SessionKey runKey,
+        CancellationToken cancellationToken)
     {
-        var sessionId = await SessionIds.MintAsync(sessionStore, context.CallerId, cancellationToken);
+        var continuation = context.Continuation;
+        var sameAuthorContinuation = continuation is not null
+                                     && continuation.SourceKey.OwnerId == context.CallerId
+                                     && continuation.SourceKey.SessionId == runKey.SessionId;
+
+        state.IsContinuationUpdate = sameAuthorContinuation;
+        state.ContinuationOriginalCreatedOn = sameAuthorContinuation
+            ? continuation!.OriginalCreatedOn
+            : null;
 
         // The stored row's own timestamp, distinct from StartedUtc: it is what tells a retry of
-        // the same run from a different run writing the same id.
-        state.CreatedUtc = DateTime.UtcNow;
+        // the same run from a different run writing the same id. Continuations keep the source
+        // row's original creation time; fresh runs use their start time.
+        state.CreatedUtc = sameAuthorContinuation ? continuation!.OriginalCreatedOn : startTime;
 
         // Recorded before the run starts: the command handler persists whatever exists once the
         // sandbox is gone, and a run that never reaches the assistant has no stored row at all.
-        return new SessionOverview
+        return Task.FromResult(new SessionOverview
         {
-            SessionId = sessionId,
+            SessionId = runKey.SessionId,
             CallerId = context.CallerId,
             CallerName = context.CallerName,
             ChannelId = context.ChannelId,
             GuildId = context.GuildId,
             StartedUtc = startTime,
-            Prompt = LastUserText(context.Messages)
-        };
+            Prompt = LastUserText(context.Messages),
+            OverwriteExistingFile = sameAuthorContinuation,
+            SourceSessionId = continuation is not null
+                              && continuation.SourceKey.OwnerId != context.CallerId
+                ? continuation.SourceKey.ToString()
+                : null
+        });
     }
 
     private AgentRun BuildRun(
@@ -248,7 +336,8 @@ public class ChatAssistant(
         if (state.Overview is { } overview)
         {
             overview.Duration = duration;
-            overview.SourceSessionId = state.Fork.AppliedSessionId;
+            if (state.Fork.AppliedSessionId is { } forked)
+                overview.SourceSessionId = forked;
 
             if (state.Run is { } run)
             {
@@ -306,17 +395,6 @@ public class ChatAssistant(
             _ => SessionOverviewOutcome.Answered
         };
 
-    /// <summary>
-    /// Timestamp has one-second resolution; the counter keeps IDs unique within a second.
-    /// </summary>
-    private static int _sessionCounter;
-
-    private static string GenerateSessionId(ChatAssistantContext context)
-    {
-        var sequence = Interlocked.Increment(ref _sessionCounter);
-        return $"{context.CallerId}_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{sequence}";
-    }
-
     private async Task<string?> RenderSystemPromptAsync(
         ChatAssistantContext context, bool sandboxEnabled, bool steeringEnabled, CancellationToken ct)
     {
@@ -366,7 +444,10 @@ public class ChatAssistant(
     private sealed class RunState
     {
         public SessionForkFeature Fork { get; } = new();
+        public DateTime StartTime { get; set; }
         public DateTime CreatedUtc { get; set; }
+        public bool IsContinuationUpdate { get; set; }
+        public DateTime? ContinuationOriginalCreatedOn { get; set; }
         public SessionOverview? Overview { get; set; }
         public AgentRun? Run { get; set; }
         public McpToolLease? Mcp { get; set; }

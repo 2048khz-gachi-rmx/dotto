@@ -27,6 +27,7 @@
 
     <ItemGroup>
       <InternalsVisibleTo Include="Dotto.Tests" />
+      <InternalsVisibleTo Include="Dotto.Discord" />
     </ItemGroup>
 
     <ItemGroup>

@@ -10,6 +10,9 @@ public class ChatAssistantContext : AgentContext
     public required ulong GuildId { get; init; }
     public List<ChatMessage> Messages { get; set; } = [];
 
+    /// <summary>Set when this run was started by a reply to a delivered AI answer.</summary>
+    public SessionContinuation? Continuation { get; init; }
+
     /// <summary>
     /// Largest attachment the caller can deliver, in bytes — the message limit or the storage
     /// overflow limit, whichever is larger. Told to the model so it does not shrink media the

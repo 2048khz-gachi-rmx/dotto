@@ -87,7 +87,7 @@ func (s *Server) handleEnsure(w http.ResponseWriter, r *http.Request, sessionID 
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 	}
-	sess, err := s.store.EnsureForCaller(r.Context(), sessionID, req.CallerId)
+	sess, err := s.store.EnsureForCaller(r.Context(), sessionID, req.CallerId, req.ForkFromSessionId)
 	if err != nil {
 		writeError(w, err)
 		return

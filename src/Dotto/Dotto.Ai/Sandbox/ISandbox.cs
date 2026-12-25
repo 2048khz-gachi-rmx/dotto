@@ -18,7 +18,15 @@ public interface ISandbox : IAsyncDisposable
     /// <summary>
     /// Creates the per-caller storage directory and materializes <see cref="Metadata"/>.
     /// </summary>
-    Task<SandboxMetadata> InitializeAsync(string sessionId, ulong callerId, CancellationToken ct);
+    Task<SandboxMetadata> InitializeAsync(
+        string sessionId, ulong callerId, CancellationToken ct, string? forkFromSessionId = null);
+
+    /// <summary>
+    /// Replaces the running session's <c>/work</c> with a hardlink view of a source session's work,
+    /// used when a fork is applied mid-run. Sources that were pruned yield an empty <c>/work</c>.
+    /// </summary>
+    Task ReplaceWorkFromAsync(string forkFromSessionId, CancellationToken ct) =>
+        Task.CompletedTask;
 
     /// <summary>
     /// Starts the container once and returns it.

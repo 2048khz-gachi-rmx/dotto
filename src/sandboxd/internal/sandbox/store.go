@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -33,26 +35,21 @@ type Store struct {
 	docker DockerClient
 	now    func() time.Time
 
-	mu        sync.Mutex
-	sessions  map[string]*Session
-	ensuring  map[string]*ensureCall
-	tombstone map[string]struct{}
-}
-
-type ensureCall struct {
-	done    chan struct{}
-	session *Session
-	err     error
+	// One lifecycle mutex serialises Ensure/startSession, Dispose/StopAndRemove, reaping,
+	// folding/forking and pruning. Execute only takes it briefly for a session lookup.
+	mu         sync.Mutex
+	sessions   map[string]*Session
+	callerUIDs map[string]int
+	nextUID    int
+	wipeWork   func(string) error // test seam; defaults to WipeSessionWork
 }
 
 func NewStore(cfg Config, docker DockerClient) *Store {
 	return &Store{
-		cfg:       cfg,
-		docker:    docker,
-		now:       time.Now,
-		sessions:  make(map[string]*Session),
-		ensuring:  make(map[string]*ensureCall),
-		tombstone: make(map[string]struct{}),
+		cfg:      cfg,
+		docker:   docker,
+		now:      time.Now,
+		sessions: make(map[string]*Session),
 	}
 }
 
@@ -62,67 +59,78 @@ func (s *Store) HostStorageDir(callerID string) string {
 
 func validSessionID(id string) bool { return sessionIDPattern.MatchString(id) }
 
-// Ensure creates and starts the session's container once. Concurrent callers
-// for the same session share one creation.
-func (s *Store) Ensure(ctx context.Context, sessionID, callerID string) (*Session, error) {
+// Ensure creates and starts the session's container once. The lifecycle mutex is held across
+// preparation, size pruning, and Docker creation so concurrent ensures/disposes serialize.
+func (s *Store) Ensure(ctx context.Context, sessionID, callerID, forkFromSessionID string) (*Session, error) {
 	if !validSessionID(sessionID) {
 		return nil, &FileError{Status: 400, Err: "invalid session id"}
 	}
 	if callerID == "" || strings.ContainsAny(callerID, "/\\") || callerID == "." || callerID == ".." {
 		return nil, &FileError{Status: 400, Err: "invalid caller id"}
 	}
+	if forkFromSessionID != "" && !validSessionID(forkFromSessionID) {
+		return nil, &FileError{Status: 400, Err: "invalid fork source session id"}
+	}
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if sess, ok := s.sessions[sessionID]; ok {
-		s.mu.Unlock()
+		if forkFromSessionID == "" {
+			return sess, nil
+		}
+		// ForkSession applies mid-run, inside an already-started container: replace this
+		// session's /work in place with a hardlink view of the source session's work.
+		if _, active := s.sessions[forkFromSessionID]; active {
+			return nil, &FileError{Status: 409, Err: "fork source session is active"}
+		}
+		uid, err := s.callerUIDLocked(callerID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.replaceWorkFromLocked(sessionID, forkFromSessionID, uid); err != nil {
+			return nil, err
+		}
 		return sess, nil
 	}
-	if inFlight, ok := s.ensuring[sessionID]; ok {
-		s.mu.Unlock()
-		select {
-		case <-inFlight.done:
-			return inFlight.session, inFlight.err
-		case <-ctx.Done():
-			return nil, ctx.Err()
+
+	if forkFromSessionID != "" {
+		if _, active := s.sessions[forkFromSessionID]; active {
+			return nil, &FileError{Status: 409, Err: "fork source session is active"}
 		}
 	}
-	delete(s.tombstone, sessionID)
-	call := &ensureCall{done: make(chan struct{})}
-	s.ensuring[sessionID] = call
-	s.mu.Unlock()
 
-	session, err := s.startSession(ctx, sessionID, callerID)
-
-	s.mu.Lock()
-	delete(s.ensuring, sessionID)
-	if err == nil {
-		if _, disposed := s.tombstone[sessionID]; disposed {
-			// Dispose arrived while the container was being created; tear it
-			// down instead of resurrecting a session the caller disposed.
-			delete(s.tombstone, sessionID)
-			s.mu.Unlock()
-			_ = s.docker.StopAndRemove(context.Background(), session.ContainerID)
-			_ = os.RemoveAll(filepath.Join(s.cfg.StorageBase, ".sessions", sessionID))
-			call.err = &FileError{Status: 409, Err: "session was disposed while starting"}
-			close(call.done)
-			return nil, call.err
-		}
-		s.sessions[sessionID] = session
-	}
-	s.mu.Unlock()
-
-	call.session, call.err = session, err
-	close(call.done)
+	uid, err := s.callerUIDLocked(callerID)
 	if err != nil {
 		return nil, err
 	}
+
+	createdRoot, err := s.prepareSessionRootLocked(sessionID, uid, forkFromSessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Before creating the container, enforce the session size boundary. Wipes may include this
+	// target session; its work directory then contains only the constraint marker.
+	s.pruneBySizeLocked()
+
+	workDir := s.sessionWorkDirLocked(sessionID)
+	session, err := s.startSession(ctx, sessionID, callerID, workDir, uid)
+	if err != nil {
+		if createdRoot {
+			_ = os.RemoveAll(s.sessionRootLocked(sessionID))
+		}
+		return nil, err
+	}
+
+	s.sessions[sessionID] = session
 	return session, nil
 }
 
-// EnsureIdentity is like Ensure but refuses to reuse a session that was started
+// EnsureForCaller is like Ensure but refuses to reuse a session that was started
 // for a different caller (defence against session id confusion from the bot).
-func (s *Store) EnsureForCaller(ctx context.Context, sessionID, callerID string) (*Session, error) {
-	sess, err := s.Ensure(ctx, sessionID, callerID)
+func (s *Store) EnsureForCaller(ctx context.Context, sessionID, callerID, forkFromSessionID string) (*Session, error) {
+	sess, err := s.Ensure(ctx, sessionID, callerID, forkFromSessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +142,9 @@ func (s *Store) EnsureForCaller(ctx context.Context, sessionID, callerID string)
 
 // startSession performs the create/start/ready sequence and tears down the
 // container on any failure after creation.
-func (s *Store) startSession(ctx context.Context, sessionID, callerID string) (*Session, error) {
+func (s *Store) startSession(
+	ctx context.Context, sessionID, callerID, workDir string, uid int,
+) (*Session, error) {
 	callerDir := s.HostStorageDir(callerID)
 	if err := ensureCallerStorage(callerDir); err != nil {
 		return nil, fmt.Errorf("provision caller storage: %w", err)
@@ -152,12 +162,14 @@ func (s *Store) startSession(ctx context.Context, sessionID, callerID string) (*
 		return nil, err
 	}
 
-	containerName := fmt.Sprintf("sandbox-%s", sessionID)
+	containerName := fmt.Sprintf("sandbox-%s-%s", sessionID, randomSuffix())
 	containerID, err := s.docker.CreateContainer(ctx, ContainerSpec{
 		Name:       containerName,
 		SessionID:  sessionID,
 		Config:     s.cfg,
 		CallerDir:  callerDir,
+		WorkDir:    workDir,
+		User:       fmt.Sprintf("%d:%d", uid, uid),
 		ResolvConf: filepath.Join(sessionScratch, "resolv.conf"),
 		GaiConf:    filepath.Join(sessionScratch, "gai.conf"),
 	})
@@ -187,6 +199,14 @@ func (s *Store) startSession(ctx context.Context, sessionID, callerID string) (*
 		ContainerID: containerID,
 		CreatedAt:   s.now(),
 	}, nil
+}
+
+func randomSuffix() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 // The container runs `sleep infinity` as PID 1, so "running" is the readiness
@@ -239,19 +259,18 @@ func (s *Store) Session(sessionID string) (*Session, error) {
 	return nil, ErrNotFound
 }
 
-// Dispose stops and removes a session's container and clears its scratch files.
-// Persistent caller storage is deliberately left alone.
+// Dispose stops and removes a session's container and clears its scratch files. Persistent caller
+// storage and session work directories are deliberately left alone.
 func (s *Store) Dispose(ctx context.Context, sessionID string) error {
 	if !validSessionID(sessionID) {
 		return &FileError{Status: 400, Err: "invalid session id"}
 	}
+
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	sess, ok := s.sessions[sessionID]
 	delete(s.sessions, sessionID)
-	if _, starting := s.ensuring[sessionID]; starting {
-		s.tombstone[sessionID] = struct{}{}
-	}
-	s.mu.Unlock()
 
 	var err error
 	if ok {
@@ -390,6 +409,9 @@ func (s *Store) RunReaper(ctx context.Context) {
 }
 
 func (s *Store) sweep(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	containers, err := s.docker.ListSandboxContainers(ctx)
 	if err != nil {
 		log.Printf("reaper: list failed: %v", err)
@@ -407,10 +429,8 @@ func (s *Store) sweep(ctx context.Context) {
 		if c.SessionID != "" {
 			_ = os.RemoveAll(filepath.Join(s.cfg.StorageBase, ".sessions", c.SessionID))
 		}
-		s.mu.Lock()
 		if sess, ok := s.sessions[c.SessionID]; ok && sess.ContainerID == c.ID {
 			delete(s.sessions, c.SessionID)
 		}
-		s.mu.Unlock()
 	}
 }

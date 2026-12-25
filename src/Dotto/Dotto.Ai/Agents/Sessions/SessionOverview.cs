@@ -36,6 +36,12 @@ public sealed class SessionOverview
     /// <summary>The session this run was forked from, if any.</summary>
     public string? SourceSessionId { get; set; }
 
+    /// <summary>
+    /// A same-author continuation overwrites the existing overview file for its session id even
+    /// when the stored row's original start time drifted from the filename's timestamp.
+    /// </summary>
+    public bool OverwriteExistingFile { get; set; }
+
     public IReadOnlyList<string> Warnings { get; set; } = [];
 
     public IReadOnlyList<SessionOverviewCall> Calls { get; set; } = [];

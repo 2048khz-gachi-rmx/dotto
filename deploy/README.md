@@ -39,6 +39,12 @@ Development uses runc: the dev compose sets `SANDBOX_USE_GVISOR=false` and
 sandboxes use the default `docker0` bridge. The production `br-sandbox` egress
 firewall does not apply; other host/LAN access is best-effort.
 
+Session `/work` lives on the host tmpfs `/dev/shm/dotto-sessions`, bind-mounted at the same path
+into `sandboxd` with `SANDBOX_SESSION_BASE=/dev/shm/dotto-sessions` and
+`cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`. Since `/dev/shm` is host tmpfs, no setup is needed beyond
+keeping the bind mount; keep at least 2 GiB free plus inode headroom for the default threshold.
+The dev `sandboxd` memory limit is 512 MiB to accommodate hardlink-forking large session trees.
+
 Postgres is loopback-only, so a dev sandbox cannot reach it through the host. Other host/LAN access is best-effort; use the production compose if you need the same egress guarantees.
 
 Production runtime setup is in the repository `README.md`.

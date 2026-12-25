@@ -13,29 +13,38 @@ type Config struct {
 	DNSServers       []string
 	CPUCount         float64
 	MemoryMb         int64
-	WorkTmpfsMb      int64
 	StorageQuotaMb   int64
 	StartTimeout     time.Duration
 	WallClockTimeout time.Duration
 	PidsLimit        int64
 	RuntimeName      string
+
+	SessionBase              string
+	SessionThresholdMb       int64
+	SessionPerSessionPercent int
+	SessionMaxAge            time.Duration
+	SessionSweepInterval     time.Duration
 }
 
 func DefaultConfig() Config {
 	return Config{
-		Image:            "dotto-sandbox:latest",
-		Network:          "sandbox",
-		UseGVisor:        true,
-		StorageBase:      "/var/lib/dotto-sandbox",
-		DNSServers:       []string{"1.1.1.1", "8.8.8.8"},
-		CPUCount:         1,
-		MemoryMb:         1536,
-		WorkTmpfsMb:      1024,
-		StorageQuotaMb:   200,
-		StartTimeout:     30 * time.Second,
-		WallClockTimeout: 15 * time.Minute,
-		PidsLimit:        256,
-		RuntimeName:      "runsc",
+		Image:                    "dotto-sandbox:latest",
+		Network:                  "sandbox",
+		UseGVisor:                true,
+		StorageBase:              "/var/lib/dotto-sandbox",
+		DNSServers:               []string{"1.1.1.1", "8.8.8.8"},
+		CPUCount:                 1,
+		MemoryMb:                 1536,
+		StorageQuotaMb:           200,
+		StartTimeout:             30 * time.Second,
+		WallClockTimeout:         15 * time.Minute,
+		PidsLimit:                256,
+		RuntimeName:              "runsc",
+		SessionBase:              "/dev/shm/dotto-sessions",
+		SessionThresholdMb:       2048,
+		SessionPerSessionPercent: 25,
+		SessionMaxAge:            24 * time.Hour,
+		SessionSweepInterval:     1 * time.Hour,
 	}
 }
 
@@ -52,7 +61,8 @@ type ExecResult struct {
 }
 
 type EnsureRequest struct {
-	CallerId string `json:"callerId"`
+	CallerId          string `json:"callerId"`
+	ForkFromSessionId string `json:"forkFromSessionId,omitempty"`
 }
 
 type EnsureResponse struct {

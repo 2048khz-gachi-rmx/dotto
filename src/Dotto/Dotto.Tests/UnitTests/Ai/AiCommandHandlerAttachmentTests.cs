@@ -371,7 +371,8 @@ public class AiCommandHandlerAttachmentTests
 
         public ISandboxContainer? Container => null;
 
-        public Task<SandboxMetadata> InitializeAsync(string sessionId, ulong callerId, CancellationToken ct)
+        public Task<SandboxMetadata> InitializeAsync(
+            string sessionId, ulong callerId, CancellationToken ct, string? forkFromSessionId = null)
             => throw new NotSupportedException();
 
         public Task<ISandboxContainer> EnsureStartedAsync(CancellationToken ct)

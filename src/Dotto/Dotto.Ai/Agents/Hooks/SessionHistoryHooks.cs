@@ -9,14 +9,16 @@ namespace Dotto.Ai.Agents.Hooks;
 
 /// <summary>
 /// Writes the run's conversation to the session store once, when the run ends — on failure and
-/// cancellation too, since a partial session is still worth restoring.
+/// cancellation too, since a partial session is still worth restoring. Same-author continuations
+/// update their existing row in place through the conditional guard.
 /// </summary>
 public sealed class SessionHistoryHooks(
     ISessionHistoryStore store,
     ulong authorId,
     string sessionId,
     DateTime createdOn,
-    ILogger logger) : IAgentLoopHooks
+    ILogger logger,
+    DateTime? continuationOriginalCreatedOn = null) : IAgentLoopHooks
 {
     public HookStep? OnRunCompleted(IReadOnlyAgentRun run, CancellationToken ct)
     {
@@ -33,7 +35,15 @@ public sealed class SessionHistoryHooks(
                 // Inside the try: a message the JSON contract cannot express must cost the
                 // stored row, not turn an answer that already exists into a failed run.
                 var data = SessionHistorySerializer.Serialize(messages);
-                await store.SaveAsync(authorId, sessionId, data, createdOn, token);
+                if (continuationOriginalCreatedOn is { } originalCreatedOn)
+                {
+                    await store.UpdateContinuationAsync(
+                        authorId, sessionId, data, originalCreatedOn, token);
+                }
+                else
+                {
+                    await store.SaveAsync(authorId, sessionId, data, createdOn, token);
+                }
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {

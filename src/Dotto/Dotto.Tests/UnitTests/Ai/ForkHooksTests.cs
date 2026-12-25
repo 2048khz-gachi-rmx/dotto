@@ -27,7 +27,10 @@ public class ForkHooksTests
     private static ISessionHistoryStore StoreWith(string? data)
     {
         var store = Substitute.For<ISessionHistoryStore>();
-        store.LoadAsync(Author, "abc123", Arg.Any<CancellationToken>()).Returns(data);
+        store.LoadAsync(Author, "abc123", Arg.Any<CancellationToken>())
+            .Returns(data is null
+                ? null
+                : new StoredSessionHistory(Author, "abc123", data, DateTime.UtcNow));
         return store;
     }
 
@@ -67,7 +70,7 @@ public class ForkHooksTests
         notice.Text.ShouldContain("abc123");
         notice.Text.ShouldContain("what were we doing?");
         notice.Text.ShouldContain("/work/");
-        notice.Text.ShouldContain("wiped");
+        notice.Text.ShouldContain("hardlink");
         notice.Text.ShouldContain("/storage/");
 
         feature.HasPending.ShouldBeFalse();
@@ -146,6 +149,28 @@ public class ForkHooksTests
         var second = (await Fork(tool, "abc123"))?.ToString();
 
         second.ShouldNotBeNull().ShouldContain("already forked a session");
+    }
+
+    [Test]
+    public async Task ForkRestoresTheStoredWorkBeforeApplyingTheConversation()
+    {
+        var feature = new SessionForkFeature();
+        var tool = ForkSessionTool.Create(feature, StoreWith(SessionHistorySerializer.Serialize(Stored)), Author);
+        await Fork(tool, "abc123");
+
+        string? restoredSource = null;
+        var run = new AgentRun { Messages = [new ChatMessage(ChatRole.System, "prompt")] };
+        var step = new ForkHooks(feature, (sourceId, _) =>
+        {
+            restoredSource = sourceId;
+            return Task.CompletedTask;
+        }).OnRequest(run, new AgentRequest([], new ChatOptions()), default);
+
+        await step!(run, CancellationToken.None);
+
+        restoredSource.ShouldBe("abc123");
+        run.Messages[1].Text.ShouldBe("earlier question");
+        feature.HasForked.ShouldBeTrue();
     }
 
     [Test]

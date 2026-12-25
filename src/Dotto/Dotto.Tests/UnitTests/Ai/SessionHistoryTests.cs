@@ -150,7 +150,7 @@ public class SessionIdsTests
         store.ExistsAsync(default, default!, default)
             .ReturnsForAnyArgs<bool>(_ => throw new InvalidOperationException("db down"));
 
-        var id = await SessionIds.MintAsync(store, 41);
+        var id = await SessionIds.MintAsync(store, new ActiveSessionRegistry(), 41);
 
         id.Length.ShouldBe(SessionIds.Length);
     }
@@ -161,7 +161,7 @@ public class SessionIdsTests
         var store = Substitute.For<ISessionHistoryStore>();
         store.ExistsAsync(default, default!, default).ReturnsForAnyArgs(true);
 
-        var id = await SessionIds.MintAsync(store, 41);
+        var id = await SessionIds.MintAsync(store, new ActiveSessionRegistry(), 41);
 
         id.Length.ShouldBe(SessionIds.Length);
         await store.Received(3).ExistsAsync(41, Arg.Any<string>(), Arg.Any<CancellationToken>());

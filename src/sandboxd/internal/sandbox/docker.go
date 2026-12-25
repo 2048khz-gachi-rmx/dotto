@@ -55,6 +55,8 @@ type ContainerSpec struct {
 	SessionID  string
 	Config     Config
 	CallerDir  string
+	WorkDir    string
+	User       string
 	ResolvConf string
 	GaiConf    string
 }
@@ -159,6 +161,7 @@ func (a *API) CreateContainer(ctx context.Context, spec ContainerSpec) (string, 
 	cfg := spec.Config
 	binds := []string{
 		fmt.Sprintf("%s:/storage", spec.CallerDir),
+		fmt.Sprintf("%s:/work", spec.WorkDir),
 		fmt.Sprintf("%s:/etc/resolv.conf:ro", spec.ResolvConf),
 		fmt.Sprintf("%s:/etc/gai.conf:ro", spec.GaiConf),
 	}
@@ -174,8 +177,7 @@ func (a *API) CreateContainer(ctx context.Context, spec ContainerSpec) (string, 
 		AutoRemove:     true,
 		Binds:          binds,
 		Tmpfs: map[string]string{
-			"/work": fmt.Sprintf("size=%dM,mode=1777,exec", cfg.WorkTmpfsMb),
-			"/tmp":  "size=64M",
+			"/tmp": "size=64M",
 		},
 		NetworkMode: "default",
 		DNS:         cfg.DNSServers,
@@ -191,7 +193,7 @@ func (a *API) CreateContainer(ctx context.Context, spec ContainerSpec) (string, 
 		HostConfig: hc,
 		containerConfig: containerConfig{
 			Image:      cfg.Image,
-			User:       "dotto",
+			User:       spec.User,
 			Labels:     map[string]string{"dotto-sandbox": "true", "dotto-session-id": spec.SessionID},
 			Cmd:        []string{"sleep", "infinity"},
 			WorkingDir: "/work",
@@ -204,10 +206,10 @@ func (a *API) CreateContainer(ctx context.Context, spec ContainerSpec) (string, 
 	}
 	query := url.Values{}
 	query.Set("name", spec.Name)
-	return a.createWithName(ctx, strings.NewReader(string(raw)), query, spec.Name, true)
+	return a.createWithName(ctx, bytes.NewReader(raw), query)
 }
 
-func (a *API) createWithName(ctx context.Context, body io.Reader, query url.Values, name string, retry bool) (string, error) {
+func (a *API) createWithName(ctx context.Context, body io.Reader, query url.Values) (string, error) {
 	raw, err := io.ReadAll(body)
 	if err != nil {
 		return "", err
@@ -217,11 +219,6 @@ func (a *API) createWithName(ctx context.Context, body io.Reader, query url.Valu
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusConflict && retry {
-		// A container from a crashed prior run holds the name; drop it and retry once.
-		_ = a.removeByName(ctx, name)
-		return a.createWithName(ctx, bytes.NewReader(raw), query, name, false)
-	}
 	if resp.StatusCode >= 300 {
 		return "", dockerError(resp)
 	}
@@ -236,18 +233,6 @@ func decodeID(r io.Reader) (string, error) {
 		return "", err
 	}
 	return out.ID, nil
-}
-
-func (a *API) removeByName(ctx context.Context, name string) error {
-	resp, err := a.do(ctx, http.MethodDelete, "/containers/"+url.PathEscape(name)+"?force=true", nil, "")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusConflict {
-		return dockerError(resp)
-	}
-	return nil
 }
 
 func (a *API) StartContainer(ctx context.Context, id string) error {

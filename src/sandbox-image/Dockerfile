@@ -1,6 +1,6 @@
 # Shared Python + non-free FFmpeg (ffmpeg/ffprobe) runtime from src/base-image.
 FROM base
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 # Basics an assistant reaches for: file inspection, process/connection view, archives, DNS and
 # connectivity probes, and a pager. Deliberately no compilers or heavy media suites.
 RUN apt-get update && apt-get install -y --no-install-recommends \

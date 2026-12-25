@@ -17,7 +17,7 @@ Core:
 Optional:
 - S3 overflow storage: reupload videos to S3 to bypass Discord's filesize limit
 - Cobalt downloader: mostly used for Instagram URLs
-- AI assistant (`/ai` or `.ai`): plain chat against any OpenAI-compatible endpoint
+- AI assistant (`/ai` or `.ai`): plain chat against any OpenAI-compatible endpoint; reply to a delivered AI answer in Discord to continue that conversation in a new message
 - AI sandbox: lets the assistant run downloads, ffmpeg and uploads in short-lived Linux containers with gVisor as an optional hardening step. I'm not claiming 100% security; public access at your own risk.
 
 ## Deployment
@@ -104,7 +104,11 @@ If it works for you: great, don't bother with this.
 
 ### Optional: AI assistant
 
-`/ai` and `.ai` use any OpenAI-compatible API. Set:
+`/ai` and `.ai` use any OpenAI-compatible API. Reply to any delivered AI answer in Discord to
+continue that conversation in a new message: the same author reuses their transcript id and
+`/work`, while another author gets a new transcript id and a hardlink-forked copy of `/work`.
+`ForkSession` remains scoped to the author's stored history only (it restores the conversation,
+not the earlier session's `/work`). Set:
 
 ```env
 Ai__BaseUrl='https://openrouter.ai/api/v1'
@@ -141,7 +145,9 @@ Choose the sandbox runtime:
 Set `SANDBOX_USE_GVISOR: "false"` on the `sandboxd` service in `docker-compose.yml`.
 
 **gVisor (stronger isolation, default):** install it once on the Docker host
-and restart Docker. Leave `SANDBOX_USE_GVISOR` at its default (`true`).
+and restart Docker. Leave `SANDBOX_USE_GVISOR` at its default (`true`). After changing gVisor or
+sandbox images, verify numeric-UID execution and hardlinked `/work` fork behavior with the smoke
+test described in `src/sandboxd/README.md`.
 
 ```bash
 ARCH=$(uname -m)    # x86_64 or aarch64
@@ -159,6 +165,21 @@ sudo systemctl restart docker
 Verify with `docker info --format '{{json .Runtimes}}' | grep -o runsc`.
 If gVisor is selected but `runsc` is missing, sandboxd logs a warning at startup
 and sandbox tool calls fail until you install it or switch `SANDBOX_USE_GVISOR` to `false`.
+
+#### Session work storage
+
+Each AI session's `/work` persists across same-author continuations in a host tmpfs directory
+(default `/dev/shm/dotto-sessions`) instead of a per-container tmpfs. In production this requires a
+host tmpfs mount at the identical path in the `sandboxd` service
+(`/dev/shm/dotto-sessions:/dev/shm/dotto-sessions` is in `docker-compose.yml`), `SANDBOX_SESSION_BASE`
+set to that path, and `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]` on `sandboxd` so it can chown/prune
+entries owned by per-caller UIDs. Size the host tmpfs for at least the 2 GiB session threshold plus
+directory-entry/inode headroom (the daemon logs a startup warning if free space is below the
+threshold). Reply to an AI answer in Discord to continue that conversation: a different author
+gets a hardlink-forked copy of `/work` under their own UID, while `/storage` stays per-caller.
+Sessions older than 24 hours are pruned, and size pressure wipes the largest sessions to a marker
+file before a container starts. `sandboxd` uses 512 MiB of memory in compose to accommodate
+hardlink-forking large trees; the fork cost is proportional to entry count, not copied bytes.
 
 #### Recreating the sandbox network
 

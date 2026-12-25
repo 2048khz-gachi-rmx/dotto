@@ -6,14 +6,16 @@ docker buildx bake -f docker-bake.hcl sandbox --set '*.output=type=docker'
 
 The image has no control plane. `sandboxd` starts the container with
 `sleep infinity` and drives it through Docker exec and file transfer as the
-unprivileged `dotto` user. `/usr/local/bin/dotto-exec <pgid-file> <command>` is the exec wrapper: it puts
+caller's unprivileged numeric UID/GID (the image's `dotto` user is only a local
+fallback), with `HOME=/tmp`. `/usr/local/bin/dotto-exec <pgid-file> <command>` is the exec wrapper: it puts
 the command in its own process group under a shell, recording the group leader
 PID so sandboxd can kill the whole tree on timeout or cancellation. Timeouts are
 enforced by sandboxd, not inside the container.
 
 ## Layout
 
-- `/work` — ephemeral tmpfs (scratch, downloads)
+- `/work` — persistent session work directory bind-mounted from host tmpfs (downloads, outputs);
+  preserved across same-author continuations and hardlink-forked for other callers
 - `/storage` — per-caller persistent storage (bind mount), quota enforced by sandboxd
 - `/storage/.dotto/sessions` — session overviews, read-only inside the sandbox
 - `/etc/resolv.conf`, `/etc/gai.conf` — static files bind-mounted by sandboxd
@@ -44,4 +46,6 @@ Charting: pinned matplotlib (Agg), numpy, Pillow, DejaVu fonts;
 `MPLCONFIGDIR=/tmp/matplotlib`.
 
 No compilers, ImageMagick, media suites beyond ffmpeg, or sudo. Runs as an
-unprivileged user with a read-only root filesystem.
+unprivileged numeric user with a read-only root filesystem; files created by
+another caller in a forked `/work` stay owned by that caller and are read-only
+to the current caller.

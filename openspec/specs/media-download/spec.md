@@ -1,7 +1,7 @@
 # media-download Specification
 
 ## Purpose
-Downloads media from URLs using the existing yt-dlp/Cobalt infrastructure and streams the output files into the sandbox's ephemeral `/work/downloads/` directory for further processing by the LLM.
+Downloads media from URLs using the existing yt-dlp/Cobalt infrastructure and streams the output files into the sandbox's session-persistent `/work/downloads/` directory for further processing by the LLM.
 
 ## Requirements
 

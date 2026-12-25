@@ -22,6 +22,25 @@ func walkDir(root string, fn func(path string, size int64)) error {
 	})
 }
 
+// walkTree calls fn for root and each entry below it with a root-relative path. It uses
+// filepath.WalkDir (Lstat semantics), so symlinks are never followed.
+func walkTree(root string, fn func(rel string, d os.DirEntry, info os.FileInfo) error) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return fn(rel, d, info)
+	})
+}
+
 // fileSizeOnDisk maps a sandbox path under /storage to the caller's host
 // storage directory, refusing symlink escapes.
 func fileSizeOnDisk(callerDir, sandboxPath string) (int64, error) {

@@ -22,6 +22,25 @@ namespace Dotto.Infrastructure.Database.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Dotto.Domain.Entities.AiSessionMessage", b =>
+                {
+                    b.Property<decimal>("MessageId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("numeric(20,0)");
+
+                    b.Property<decimal>("TranscriptOwnerId")
+                        .HasColumnType("numeric(20,0)");
+
+                    b.Property<string>("TranscriptSessionId")
+                        .IsRequired()
+                        .HasMaxLength(6)
+                        .HasColumnType("character varying(6)");
+
+                    b.HasKey("MessageId");
+
+                    b.ToTable("AiSessionMessages", (string)null);
+                });
+
             modelBuilder.Entity("Dotto.Domain.Entities.ChannelFlags", b =>
                 {
                     b.Property<decimal>("ChannelId")

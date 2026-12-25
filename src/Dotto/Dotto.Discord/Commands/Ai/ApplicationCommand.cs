@@ -223,7 +223,7 @@ public class ApplicationCommand(
         }
     }
 
-    [SlashCommand("ai", "Chat with the AI assistant",
+    [SlashCommand("ai", "Chat with the AI assistant (reply to an answer to continue)",
         Contexts = [InteractionContextType.Guild, InteractionContextType.DMChannel, InteractionContextType.BotDMChannel],
         DefaultGuildPermissions = Permissions.SendMessages)]
     public Task InvokeSlash(

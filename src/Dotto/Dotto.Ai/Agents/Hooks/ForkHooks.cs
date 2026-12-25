@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using System.Xml.Linq;
+using Dotto.Ai.Agents.Base;
 using Dotto.Ai.AgentLoop;
 using Microsoft.Extensions.AI;
 
@@ -17,7 +18,9 @@ namespace Dotto.Ai.Agents.Hooks;
 /// means.
 /// </para>
 /// </summary>
-public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
+public sealed class ForkHooks(
+    SessionForkFeature feature,
+    Func<string, CancellationToken, Task>? restoreWork = null) : IAgentLoopHooks
 {
     /// <summary>Room kept for the notice listing what the fork discarded.</summary>
     private const int NoticeBudget = 4000;
@@ -34,12 +37,16 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
         var restored = feature.PendingMessages;
         var currentSystem = run.Messages.FirstOrDefault(message => message.Role == ChatRole.System);
         var notice = BuildNotice(sessionId, feature.Explanation, run.Messages);
+        var workTask = restoreWork?.Invoke(sessionId, ct);
 
-        return Hook.Sync(mutable =>
+        return async (mutable, token) =>
         {
+            if (workTask is not null)
+                await workTask;
+
             mutable.ReplaceMessages(Splice(currentSystem, notice, restored));
             feature.MarkApplied();
-        });
+        };
     }
 
     private static IEnumerable<ChatMessage> Splice(
@@ -48,22 +55,9 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
         if (currentSystem is not null)
             yield return currentSystem;
 
-        // Only the stored leading system prompt is dropped — the run keeps its own. A later
-        // system message in stored history is part of what the provider originally saw.
-        var history = restored.Length > 0 && restored[0].Role == ChatRole.System
-            ? restored[1..]
-            : restored;
-
-        // A run stored mid-batch ends with an assistant message asking for tools that never ran;
-        // restoring it would send a request with a dangling call, which the provider rejects.
-        if (history.Length > 0
-            && history[^1].Role == ChatRole.Assistant
-            && history[^1].Contents.OfType<FunctionCallContent>().Any())
-        {
-            history = history[..^1];
-        }
-
-        foreach (var message in history)
+        // Restored history drops the stored leading system prompt (this run keeps its own) and a
+        // trailing unanswered tool call; later system messages remain part of what the provider saw.
+        foreach (var message in StoredConversation.Restore(restored))
             yield return message;
 
         // After the restored history: it describes the messages this run had before the fork.
@@ -103,10 +97,9 @@ public sealed class ForkHooks(SessionForkFeature feature) : IAgentLoopHooks
             new XElement("note",
                 $"The conversation was replaced with stored session {sessionId} at the user's request."),
             new XElement("sandbox",
-                "The sandbox is still this run's: /work/ from the earlier session was wiped when that " +
-                "session ended, and only /storage/ persists, so files under /work/ mentioned in the " +
-                "restored history no longer exist unless recreated. Check with ls or recreate them " +
-                "instead of assuming they are there."),
+                "The sandbox /work/ was replaced with a hardlink view of the stored session's files. " +
+                "If that workspace was pruned, /work/ is empty; check with ls rather than assuming " +
+                "files exist. /storage/ is shared across your sessions."),
             new XElement("replaced",
                 listing.Length > 0 ? listing.ToString() : "(nothing of substance)"));
 

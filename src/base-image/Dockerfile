@@ -28,3 +28,4 @@ COPY --from=ffmpeg /opt/ffmpeg/lib /opt/ffmpeg/lib
 COPY --from=ffmpeg /opt/ffmpeg/LICENSE /opt/ffmpeg/LICENSE
 
 ENV PATH="/opt/ffmpeg/bin:${PATH}"
+ENV HOME=/tmp

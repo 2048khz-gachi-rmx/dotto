@@ -47,12 +47,14 @@ public sealed class SandboxDaemonClient
         return request;
     }
 
-    public async Task<string> EnsureAsync(string sessionId, ulong callerId, TimeSpan timeout, CancellationToken ct)
+    public async Task<string> EnsureAsync(
+        string sessionId, ulong callerId, TimeSpan timeout, CancellationToken ct, string? forkFromSessionId = null)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
 
-        var payload = JsonSerializer.Serialize(new EnsureRequest(callerId.ToString()), JsonOptions);
+        var payload = JsonSerializer.Serialize(
+            new EnsureRequest(callerId.ToString(), forkFromSessionId), JsonOptions);
         using var request = Request(HttpMethod.Post, $"sessions/{Uri.EscapeDataString(sessionId)}/ensure",
             new StringContent(payload, Encoding.UTF8, "application/json"));
         using var response = await _http.SendAsync(request, cts.Token);
@@ -134,7 +136,9 @@ public sealed class SandboxDaemonClient
         throw new SandboxHttpException((int)response.StatusCode, body);
     }
 
-    private sealed record EnsureRequest(string CallerId);
+    private sealed record EnsureRequest(
+        string CallerId,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ForkFromSessionId);
     private sealed record EnsureResponse(string SessionId, string ContainerId);
     private sealed record ExecuteRequest(string Command, string Cwd, string Timeout);
     private sealed record ExecuteResponse(

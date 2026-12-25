@@ -39,6 +39,7 @@ public static class DependencyInjection
 
         // Singleton: a gateway event runs in its own scope and must find the run in flight.
         services.AddSingleton<SteeringRegistry>();
+        services.AddSingleton<ActiveSessionRegistry>();
         RegisterPromptTemplates(services);
         ConfigureChatAssistant(services);
         RegisterSandboxOptions(services);

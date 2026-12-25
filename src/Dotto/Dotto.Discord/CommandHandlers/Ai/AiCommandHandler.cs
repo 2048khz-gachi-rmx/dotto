@@ -7,6 +7,7 @@ using Dotto.Ai.Images;
 using Dotto.Ai.Tools;
 using Dotto.Ai.Sandbox;
 using Dotto.Ai.Settings;
+using Dotto.Application.Abstractions.Ai;
 using Dotto.Application.Abstractions.Upload;
 using Dotto.Application.Configuration;
 using Dotto.Common;
@@ -30,7 +31,8 @@ public class AiCommandHandler(
     ISessionOverviewWriter overviewWriter,
     ILogger<AiCommandHandler> logger,
     ITriggeringImageLoader imageLoader,
-    IUploadService? uploadService = null)
+    IUploadService? uploadService = null,
+    ISessionMessageStore? messageStore = null)
 {
     /// <summary>
     /// A broken storage mount or a slow disk must not hold the answer hostage; the writer's own
@@ -47,6 +49,7 @@ public class AiCommandHandler(
         IReadOnlyList<TriggeringImage>? images = null,
         IReadOnlyList<ContextNote>? notes = null,
         AgentProgress? progress = null,
+        SessionContinuation? continuation = null,
         CancellationToken ct = default)
     {
         if (SelfUserId == null)
@@ -54,13 +57,16 @@ public class AiCommandHandler(
 
         var selfUserId = SelfUserId!.Value;
 
+        // Continuations restore stored history instead of scraping recent channel messages.
         // ToChatMessage returns null for messages with nothing to show; OfType<ChatMessage>
         // drops those, so the list the assistant receives holds only real messages.
-        var aiMessages = messages
-            .Select(m => MessageHistorySerializer.ToChatMessage(m, selfUserId))
-            .OfType<ChatMessage>()
-            .Where(m => !m.Text.IsNullOrEmpty())
-            .ToList();
+        var aiMessages = continuation is not null
+            ? []
+            : messages
+                .Select(m => MessageHistorySerializer.ToChatMessage(m, selfUserId))
+                .OfType<ChatMessage>()
+                .Where(m => !m.Text.IsNullOrEmpty())
+                .ToList();
 
         // The triggering message's own images, through the same pipeline (and budget) the tools
         // use, so an over-limit or unreadable attachment becomes a sentence the model reads
@@ -98,7 +104,8 @@ public class AiCommandHandler(
             Messages = aiMessages,
             Notes = notes?.ToList() ?? [],
             Progress = progress ?? new AgentProgress(settings.ChatAssistant.MaxTurns),
-            DeliveryLimitBytes = DeliveryLimit(discordUploadLimit)
+            DeliveryLimitBytes = DeliveryLimit(discordUploadLimit),
+            Continuation = continuation
         };
 
         ChatAssistantResponse response;
@@ -284,8 +291,12 @@ public class AiCommandHandler(
     /// Records one row per file actually delivered (Discord attachment or S3 link).
     /// </summary>
     public async Task LogUploadedMedia(
-        RestMessage sentMessage, ChatAssistantResponse response, ulong invokerUserId)
+        RestMessage sentMessage, ChatAssistantResponse response, ulong invokerUserId,
+        bool recordMapping = true)
     {
+        if (recordMapping)
+            await RecordAnswerMessageAsync(sentMessage, response, invokerUserId);
+
         if (response.Attachments.IsEmpty() && sentMessage.Attachments.Count == 0)
             return;
 
@@ -341,6 +352,30 @@ public class AiCommandHandler(
 
         dbContext.DownloadedMedia.AddRange(distinct);
         await dbContext.SaveChangesAsync();
+    }
+
+
+    /// <summary>
+    /// Records the delivered answer's message id → transcript mapping. Best effort: failures are
+    /// logged and never fail the answer that was already delivered.
+    /// </summary>
+    public async Task RecordAnswerMessageAsync(
+        RestMessage sentMessage, ChatAssistantResponse response, ulong transcriptOwnerId)
+    {
+        if (messageStore is null || response.SessionId is not { } sessionId)
+            return;
+
+        try
+        {
+            await messageStore.RecordAsync(sentMessage.Id, transcriptOwnerId, sessionId);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                exception,
+                "Could not record AI message {MessageId} for session {SessionId} of {OwnerId}",
+                sentMessage.Id, sessionId, transcriptOwnerId);
+        }
     }
 
     internal readonly record struct AttachmentMaterializationResult(

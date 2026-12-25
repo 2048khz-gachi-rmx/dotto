@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddSingleton<IConfigurationValueValidator, ConfigurationValueValidator>();
         services.AddScoped<IConfigurationOverrideStore, ConfigurationOverrideStore>();
         services.AddScoped<ISessionHistoryStore, SessionHistoryStore>();
+        services.AddScoped<ISessionMessageStore, SessionMessageStore>();
         services.AddScoped<IInteractionConfiguration, InteractionConfiguration>();
     }
 

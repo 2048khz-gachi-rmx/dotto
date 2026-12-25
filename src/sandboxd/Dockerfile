@@ -8,7 +8,8 @@ RUN go build -trimpath -ldflags='-s -w' -o /out/sandboxd ./cmd/sandboxd
 
 FROM scratch
 COPY --from=build /out/sandboxd /sandboxd
-# Runs as root (still no capabilities via compose cap_drop: ALL): it must open the
-# root:docker 0660 Docker socket and provision the root-owned storage bind mount.
+# Runs as root: it must open the root:docker 0660 Docker socket, provision the
+# root-owned storage/session bind mounts, and manage session files across caller
+# UIDs (compose drops all capabilities then adds CHOWN, DAC_OVERRIDE and FOWNER).
 EXPOSE 8080
 ENTRYPOINT ["/sandboxd"]

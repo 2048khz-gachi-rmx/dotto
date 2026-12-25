@@ -165,6 +165,83 @@ public class SessionOverviewWriterTests
         File.Exists(stray).ShouldBeTrue();
     }
 
+
+    [Test]
+    public async Task Write_SameAuthorContinuationOverwritesTheOriginalOverviewFile()
+    {
+        var writer = CreateWriter();
+        await writer.WriteAsync(
+            CreateOverview("ahs72k", started: new DateTime(2026, 11, 14, 22, 30, 56, DateTimeKind.Utc),
+                answer: "first answer"),
+            CancellationToken.None);
+
+        await writer.WriteAsync(
+            CreateOverview("ahs72k", started: new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc),
+                answer: "second answer",
+                configure: overview => overview.OverwriteExistingFile = true),
+            CancellationToken.None);
+
+        var files = Directory.EnumerateFiles(StoreDirectory).ToList();
+        files.ShouldHaveSingleItem();
+        Path.GetFileName(files[0]).ShouldBe("2026-11-14-22.30.56-ahs72k.md");
+        var content = await File.ReadAllTextAsync(files[0]);
+        content.ShouldContain("second answer");
+        content.ShouldNotContain("first answer");
+        content.ShouldContain("Started: 2026-12-01 10:00:00 UTC");
+    }
+
+    [Test]
+    public async Task Write_SameAuthorContinuationFallsBackToNewFilenameWhenNoExistingFile()
+    {
+        var writer = CreateWriter();
+        await writer.WriteAsync(
+            CreateOverview("ahs72k", started: new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc),
+                configure: overview => overview.OverwriteExistingFile = true),
+            CancellationToken.None);
+
+        Directory.EnumerateFiles(StoreDirectory)
+            .Select(Path.GetFileName)
+            .ShouldBe(new[] { "2026-12-01-10.00.00-ahs72k.md" });
+    }
+
+    [Test]
+    public async Task Write_CrossUserContinuationIsIsolatedAndRecordsItsSource()
+    {
+        var writer = CreateWriter();
+        var original = CreateOverview("abc123",
+            started: new DateTime(2026, 11, 14, 22, 30, 56, DateTimeKind.Utc), answer: "alice answer");
+        await writer.WriteAsync(original, CancellationToken.None);
+
+        var bob = new SessionOverview
+        {
+            SessionId = "xyz789",
+            CallerId = 99,
+            CallerName = "bob",
+            ChannelId = 7,
+            GuildId = 9,
+            StartedUtc = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc),
+            Turns = 1,
+            Prompt = "bob question",
+            Answer = "bob answer",
+            SourceSessionId = "42-abc123"
+        };
+        await writer.WriteAsync(bob, CancellationToken.None);
+
+        var aliceFiles = Directory.EnumerateFiles(StoreDirectory).ToList();
+        aliceFiles.ShouldHaveSingleItem();
+        var aliceContent = await File.ReadAllTextAsync(aliceFiles[0]);
+        aliceContent.ShouldContain("alice answer");
+        aliceContent.ShouldNotContain("bob answer");
+
+        var bobDir = SessionOverviewDirectory.SessionsPath(_root, 99);
+        var bobFiles = Directory.EnumerateFiles(bobDir).ToList();
+        bobFiles.ShouldHaveSingleItem();
+        Path.GetFileName(bobFiles[0]).ShouldBe("2026-12-01-10.00.00-xyz789.md");
+        var bobContent = await File.ReadAllTextAsync(bobFiles[0]);
+        bobContent.ShouldContain("bob answer");
+        bobContent.ShouldContain("Source session: 42-abc123");
+    }
+
     [Test]
     public async Task Write_DoesNothingWhenTheSandboxIsDisabled()
     {

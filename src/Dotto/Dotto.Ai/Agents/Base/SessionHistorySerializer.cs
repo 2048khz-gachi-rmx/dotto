@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 
@@ -25,7 +26,8 @@ internal static class SessionHistorySerializer
     {
         try
         {
-            var parsed = JsonSerializer.Deserialize<List<ChatMessage>>(data, AIJsonUtilities.DefaultOptions);
+            var parsed = JsonSerializer.Deserialize<List<ChatMessage>>(
+                NormalizeDiscriminatorOrder(data), AIJsonUtilities.DefaultOptions);
             messages = parsed is null ? [] : [.. parsed];
             return messages.Length > 0;
         }
@@ -33,6 +35,52 @@ internal static class SessionHistorySerializer
         {
             messages = [];
             return false;
+        }
+    }
+
+    /// <summary>
+    /// PostgreSQL jsonb stores object keys in its own order, moving STJ's polymorphic <c>$type</c>
+    /// discriminator away from the front where the deserializer requires it. Rewrite the tree with
+    /// each <c>$type</c> property first before deserializing.
+    /// </summary>
+    private static string NormalizeDiscriminatorOrder(string data)
+    {
+        using var document = JsonDocument.Parse(data);
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+            WriteWithDiscriminatorFirst(writer, document.RootElement);
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    private static void WriteWithDiscriminatorFirst(Utf8JsonWriter writer, JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                if (element.TryGetProperty("$type", out var discriminator))
+                {
+                    writer.WritePropertyName("$type");
+                    WriteWithDiscriminatorFirst(writer, discriminator);
+                }
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (property.NameEquals("$type"))
+                        continue;
+                    writer.WritePropertyName(property.Name);
+                    WriteWithDiscriminatorFirst(writer, property.Value);
+                }
+                writer.WriteEndObject();
+                break;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                foreach (var item in element.EnumerateArray())
+                    WriteWithDiscriminatorFirst(writer, item);
+                writer.WriteEndArray();
+                break;
+            default:
+                element.WriteTo(writer);
+                break;
         }
     }
 

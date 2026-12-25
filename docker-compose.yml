@@ -68,19 +68,26 @@ services:
     read_only: true
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
     security_opt:
       - no-new-privileges:true
-    mem_limit: 64mb
+    mem_limit: 512mb
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Same host path on both sides: the daemon resolves bind sources host-side.
       - /var/lib/dotto-sandbox:/var/lib/dotto-sandbox
+      # Host tmpfs backing persistent per-session /work directories (same path both sides).
+      - /dev/shm/dotto-sessions:/dev/shm/dotto-sessions
     environment:
       SANDBOXD_LISTEN: ":8080"
       SANDBOX_IMAGE: "ghcr.io/2048khz-gachi-rmx/dotto-sandbox:${IMAGE_TAG:-latest}"
       SANDBOX_NETWORK: "sandbox"
       SANDBOX_USE_GVISOR: "true"
       SANDBOX_STORAGE_BASE: "/var/lib/dotto-sandbox"
+      SANDBOX_SESSION_BASE: "/dev/shm/dotto-sessions"
       SANDBOX_DNS_SERVERS: "1.1.1.1,8.8.8.8"
     networks:
       # Reachable by the bot only; never by sandboxes.
