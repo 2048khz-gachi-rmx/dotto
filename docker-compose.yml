@@ -113,6 +113,13 @@ services:
       - no-new-privileges:true
     environment:
       SANDBOX_BRIDGES: "br-sandbox br-media"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/sandbox-egress", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+      start_interval: 200ms
     restart: unless-stopped
 
   # Runs all yt-dlp / ffmpeg work. It has no Docker socket, no bot secrets and
@@ -146,6 +153,13 @@ services:
       MEDIA_MAX_CONCURRENT_REQUESTS: "${MEDIA_MAX_CONCURRENT_REQUESTS:-64}"
       MEDIA_COMPRESS_QUEUE_WAIT_SECONDS: "${MEDIA_COMPRESS_QUEUE_WAIT_SECONDS:-60}"
       MEDIA_JOB_TTL_SECONDS: "${MEDIA_JOB_TTL_SECONDS:-600}"
+    healthcheck:
+      test: ["CMD", "python3", "/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 200ms
     networks:
       - media
     restart: unless-stopped
@@ -172,6 +186,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+      start_period: 10s
+      start_interval: 200ms
 
 networks:
   dotto:
