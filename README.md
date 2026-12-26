@@ -5,24 +5,28 @@ what, you don't know what botto is?
 ## Features
 
 Core:
-- Download videos from other services (Youtube, Instagram, etc...) via [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) (or [Cobalt](https://github.com/imputnet/cobalt)), be it via text commands, slash commands or automatically (details below)
+- Download videos from other services (Youtube, Instagram, etc...) via [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) (or [Cobalt](https://github.com/imputnet/cobalt)), be it via text commands, slash commands or automatically
   - Prioritizes embeddable formats (H265 -> VP9 -> ...)
   - Prioritizes filesizes within the upload limits
 - Recompress video attachments via ffmpeg to AV1/VP9 + opus, then reupload them
 - Set custom flags per-channel
   - **Reupload**: should the bot scan messages for certain URLs, download videos from them and re-upload them in chat?
   - **Recompression**: should the bot scan messages for attachments, then recompress and repost them via ffmpeg?
-- The bot owner can override configuration from env vars/`appsettings.json` at runtime via `/config` (or `.config`)
+- The bot owner can override configuration values (env vars/`appsettings.json`) at runtime via `/config` (or `.config`)
 
 Optional:
 - S3 overflow storage: reupload videos to S3 to bypass Discord's filesize limit
 - Cobalt downloader: mostly used for Instagram URLs
+
+## Features (AI)
+
 - AI assistant (`/ai` or `.ai`): plain chat against any OpenAI-compatible endpoint; reply to a delivered AI answer in Discord to continue that conversation in a new message
+- MCP servers: operator-defined via `Ai:Mcp:Servers`, or per-user through `/mcp add|remove|list|test`
 - AI sandbox: lets the assistant run downloads, ffmpeg and uploads in short-lived Linux containers with gVisor as an optional hardening step. I'm not claiming 100% security; public access at your own risk.
 
 ## Deployment
 
-Requirements: Docker Engine and Compose v2.20 or newer.
+Requirements: Docker Engine and Compose v2.20 or newer on a rootful Linux host. The deployment relies on host networking, `NET_ADMIN` and host bridge names for the egress firewall, so rootless Docker or Docker Desktop don't behave like the documented setup.
 
 1. Download the deployment compose and the env template:
 ```sh
@@ -45,7 +49,8 @@ every compose command — `pull`, `down`, upgrades — because profile services 
 invisible without it. The other optional features below are enabled through
 `.env`.
 
-### Media worker
+<details>
+<summary><strong>Media worker</strong></summary>
 
 All media extraction and transcoding runs in a separate container, so the bot process never
 spawns yt-dlp or ffmpeg. `docker-compose.yml` wires the bot to it over a private `media`
@@ -74,6 +79,8 @@ Worker tuning (defaults shown):
 If the worker is unreachable, download and compression commands fail with a
 service-unavailable error; there is no local fallback. See `src/media-worker/README.md` for the
 HTTP API, environment variables, and containment checks.
+
+</details>
 
 ### Optional: S3 overflow storage
 
@@ -127,7 +134,8 @@ Ai__Sandbox__Enabled='false'
 If you leave the sandbox enabled without starting it, the assistant still
 answers; tool calls fail with a clear "sandbox failed to start" message.
 
-### Optional: AI sandbox
+<details>
+<summary><strong>Optional: AI sandbox</strong></summary>
 
 The sandbox gives the assistant shell, download and ffmpeg tools that run in
 short-lived containers. It is an optional feature that adds two compose services:
@@ -142,7 +150,7 @@ Keep `Ai__Sandbox__Enabled` at its default (`true`).
 Choose the sandbox runtime:
 
 **runc (simplest):** uses the Docker daemon's default runtime, with weaker isolation than gVisor.
-Set `SANDBOX_USE_GVISOR: "false"` on the `sandboxd` service in `docker-compose.yml`.
+Set `SANDBOX_USE_GVISOR=false` in `.env`.
 
 **gVisor (stronger isolation, default):** install it once on the Docker host
 and restart Docker. Leave `SANDBOX_USE_GVISOR` at its default (`true`). After changing gVisor or
@@ -192,7 +200,11 @@ docker compose --profile sandbox down
 docker compose --profile sandbox up -d
 ```
 
-## Developing
+</details>
+
+<details>
+<summary><strong>Developing</strong></summary>
+
 Want to set up the project locally?
 You'll find a Docker Compose file with auxiliary services (PostgreSQL and a
 locally built sandbox image) ready to go in the `deploy/` folder.
@@ -235,3 +247,5 @@ dotnet user-secrets set "Ai:AssistantModel" "deepseek/deepseek-v4-flash-0731" # 
 # %TEMP%\dotto-sandbox-storage (Windows).
 dotnet user-secrets set "Ai:Sandbox:StorageBasePath" "%TEMP%\dotto-sandbox-storage"
 ```
+
+</details>
