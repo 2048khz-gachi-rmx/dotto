@@ -16,19 +16,16 @@ public class MessageCreateHandlerCoordinator(IServiceProvider serviceProvider) :
         if (!_handlerTypes.TryGetValue(typeof(Message), out var handlerTypes))
             return;
 
-        var tasks = new Task[handlerTypes.Length];
-        var idx = 0;
+        // Each handler gets its own DI scope: several processors use the scoped DbContext and
+        // services, and running them concurrently in a shared scope would race on that state.
+        await Task.WhenAll(handlerTypes.Select(RunProcessorAsync));
 
-        using var scope = serviceProvider.CreateScope();
-        
-        // Launch every handler concurrently
-        foreach (var handlerType in handlerTypes)
+        async Task RunProcessorAsync(Type handlerType)
         {
+            using var scope = serviceProvider.CreateScope();
             var handler = (IGatewayEventProcessor<Message>)scope.ServiceProvider.GetRequiredService(handlerType);
-            tasks[idx++] = handler.HandleAsync(arg).AsTask();
+            await handler.HandleAsync(arg);
         }
-            
-        await Task.WhenAll(tasks);
     }
     
     private static Dictionary<Type, Type[]> DiscoverHandlerTypes()

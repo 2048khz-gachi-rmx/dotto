@@ -15,18 +15,16 @@ public class MessageReactionHandlerCoordinator(IServiceProvider serviceProvider)
         if (!_handlerTypes.TryGetValue(typeof(MessageReactionAddEventArgs), out var handlerTypes))
             return;
 
-        var tasks = new Task[handlerTypes.Length];
-        var idx = 0;
+        // Each handler gets its own DI scope so concurrent processors never share scoped state
+        // such as the DbContext.
+        await Task.WhenAll(handlerTypes.Select(RunProcessorAsync));
 
-        using var scope = serviceProvider.CreateScope();
-
-        foreach (var handlerType in handlerTypes)
+        async Task RunProcessorAsync(Type handlerType)
         {
+            using var scope = serviceProvider.CreateScope();
             var handler = (IGatewayEventProcessor<MessageReactionAddEventArgs>)scope.ServiceProvider.GetRequiredService(handlerType);
-            tasks[idx++] = handler.HandleAsync(args).AsTask();
+            await handler.HandleAsync(args);
         }
-
-        await Task.WhenAll(tasks);
     }
 
     private static Dictionary<Type, Type[]> DiscoverHandlerTypes()
