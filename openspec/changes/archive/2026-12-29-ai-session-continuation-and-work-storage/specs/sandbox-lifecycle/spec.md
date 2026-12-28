@@ -46,6 +46,6 @@ The container SHALL be created with resource limits from `SandboxOptions`:
 **Reason**: `/work` now persists across continuations of the same reply chain on host tmpfs; the
 per-container ephemeral tmpfs is replaced by session storage keyed by author id and session id.
 
-**Migration**: Use `sandbox-session-storage` for `/work` persistence, sticky permissions,
-bind mounting and pruning; remove `SANDBOX_WORK_TMPFS_MB` and configure the session storage base
-on a host tmpfs path.
+**Migration**: Use `sandbox-session-storage` for `/work` persistence, hardlink fork, ownership-based
+isolation, bind mounting and pruning; remove `SANDBOX_WORK_TMPFS_MB` and configure the session
+storage base on a host tmpfs path.

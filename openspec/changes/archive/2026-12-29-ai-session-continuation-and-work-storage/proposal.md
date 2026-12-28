@@ -32,6 +32,9 @@ memory bounded through pruning.
 - **Ongoing-run handling**: a reply whose source answer already has a run in flight is a no-op
   for continuation; the existing steering path handles it for the active run. A
   continuation-triggered reply is not also steered into unrelated runs.
+- **ForkSession restores `/work`**: applying a fork replaces the current run's `/work` in place
+  with a hardlink view of the stored session's `/work` (no container swap; a missing or pruned
+  source yields an empty `/work`).
 - **Session pruning on sandboxd**:
   - Sessions older than 24 hours by creation time are deleted, on sandboxd startup and on a
     configurable periodic sweep (default hourly).
@@ -61,8 +64,8 @@ memory bounded through pruning.
 
 ### Modified Capabilities
 
-- `ai-session-forking`: authorized same-author continuation updates and continuation dependence on
-  stored history.
+- `ai-session-forking`: authorized same-author continuation updates, continuation dependence on
+  stored history, and `ForkSession` restoring the stored session's `/work` in place.
 - `ai-session-transcripts`: same-author continuation overview overwrite and stable original-start
   filename.
 - `sandbox-lifecycle`: `/work` is no longer ephemeral per container; it survives disposal and is

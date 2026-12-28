@@ -32,12 +32,13 @@ See `proposal.md` for motivation and the delta specs for the behavioral contract
   CoW filesystem / OverlayFS / symlinks), with simple Unix UID ownership isolation.
 - Bound tmpfs use by creation-age pruning and size-pressure wiping.
 
+- `ForkSession` restores history and replaces this run's `/work` in place with a hardlink view of
+  the stored session's `/work` (empty if pruned), without swapping containers.
+
 **Non-Goals:**
 
 - No new UUID/id scheme; no separate workspace key; no `st_nlink` write restrictions or post-run
   finalization walks.
-- `ForkSession` restores history and replaces this run's `/work` in place with a hardlink view of
-  the stored session's `/work` (empty if pruned); no container swap.
 - No retention/GC for history rows or message mappings; no hard per-session quota during execution.
 
 ## Decisions
