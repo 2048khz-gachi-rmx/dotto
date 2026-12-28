@@ -35,6 +35,22 @@ public class SessionMessageStoreTests : TestDatabaseFixtureBase
     }
 
     [Test]
+    public async Task FullSizeDiscordSnowflakeMessageIdsRoundTripExactly()
+    {
+        var store = CreateStore();
+        const ulong answerId = 1587204747256012910UL;
+        const ulong ownerId = 276279540056195074UL;
+
+        await store.RecordAsync(answerId, ownerId, "anfJTk");
+
+        var mapping = await store.FindAsync(answerId);
+        mapping.ShouldNotBeNull();
+        mapping!.TranscriptOwnerId.ShouldBe(ownerId);
+        mapping.TranscriptSessionId.ShouldBe("anfJTk");
+        (await store.FindAsync(answerId + 1)).ShouldBeNull();
+    }
+
+    [Test]
     public async Task DuplicateMessageIdsAreIdempotentAndKeepTheFirstMapping()
     {
         var store = CreateStore();

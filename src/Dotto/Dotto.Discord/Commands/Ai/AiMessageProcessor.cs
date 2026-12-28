@@ -77,16 +77,23 @@ internal class AiMessageProcessor(
         }
 
         if (mapping is null)
+        {
+            logger.LogDebug(
+                "Reply {MessageId} references message {ReferencedMessageId}, which has no AI session mapping",
+                message.Id, referencedMessageId);
             return false;
+        }
 
         var sourceKey = new SessionKey(mapping.TranscriptOwnerId, mapping.TranscriptSessionId);
         if (!activeSessions.TryClaim(sourceKey))
         {
             // Another run holds this key: leave the message to steering (or no-op when disabled).
+            logger.LogInformation(
+                "Reply {MessageId} targets session {SessionId} of {OwnerId}, but it already has a run in flight",
+                message.Id, sourceKey.SessionId, sourceKey.OwnerId);
             return false;
         }
 
-        var handlerStarted = false;
         try
         {
             StoredSessionHistory? history;
@@ -130,14 +137,15 @@ internal class AiMessageProcessor(
                 ForkFromSessionId = sameAuthor ? null : sourceKey.SandboxId
             };
 
-            handlerStarted = true;
             await RunContinuationAsync(message, continuation);
         }
         finally
         {
-            // Once ChatAssistant.Invoke starts it owns releasing the source claim in its finally.
-            if (!handlerStarted)
-                activeSessions.Release(sourceKey);
+            // RunContinuationAsync is fully awaited, and it can fail before ChatAssistant.Invoke
+            // takes ownership (settings, placeholder, image loading). ChatAssistant releases the
+            // claim itself on completion; releasing again here is idempotent and prevents a
+            // permanently stuck session when the continuation never reaches the assistant.
+            activeSessions.Release(sourceKey);
         }
 
         return true;

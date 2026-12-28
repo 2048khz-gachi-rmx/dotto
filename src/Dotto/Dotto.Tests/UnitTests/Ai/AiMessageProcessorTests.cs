@@ -311,6 +311,29 @@ public class AiMessageProcessorTests
     }
 
     [Test]
+    public async Task PlaceholderFailureBeforeHandlerReleasesSourceClaimForRetry()
+    {
+        var h = new Harness();
+        h.Map(new SessionKey(AliceId, "abc123"), "q", "a");
+        h.Processor.FailPosts = true;
+
+        await h.Processor.HandleAsync(Reply(authorId: AliceId, content: "first try", referenceId: 500));
+
+        h.Invoked.ShouldBe(0);
+        h.Active.ActiveKeys.ShouldBeEmpty();
+
+        // A retry after the placeholder failure must not be blocked by a leaked claim.
+        h.Processor.FailPosts = false;
+        h.Handler = (_, _) => Task.FromResult(Response("continued", "abc123"));
+        await h.Processor.HandleAsync(Reply(
+            authorId: AliceId, content: "second try", referenceId: 500, messageId: 602));
+
+        h.Invoked.ShouldBe(1);
+        h.Processor.Edits.Last().Options!.Content!.ShouldContain("continued");
+        h.Active.ActiveKeys.ShouldBeEmpty();
+    }
+
+    [Test]
     public async Task EditFailureFallsBackToNewMessageAndMapsTheDeliveredMessage()
     {
         var h = new Harness();
@@ -587,12 +610,15 @@ public class AiMessageProcessorTests
         public List<(ulong Id, Action<MessageOptions> Action, MessageOptions? Options)> Edits { get; } = [];
         public List<ulong> Deleted { get; } = [];
         public bool FailEdits { get; set; }
+        public bool FailPosts { get; set; }
         public ulong LastSentMessageId => Edits.Count > 0
             ? Edits[^1].Id
             : Posts.Count > 0 ? Posts[^1].Id : 0;
 
         internal override Task<RestMessage> PostMessageAsync(ulong channelId, MessageProperties properties)
         {
+            if (FailPosts)
+                return Task.FromException<RestMessage>(new InvalidOperationException("post failed"));
             var id = _nextId++;
             Posts.Add((id, properties));
             return Task.FromResult(FakeMessage(id, channelId));

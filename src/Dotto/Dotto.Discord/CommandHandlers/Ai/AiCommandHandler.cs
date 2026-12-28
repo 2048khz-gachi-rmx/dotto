@@ -362,8 +362,21 @@ public class AiCommandHandler(
     public async Task RecordAnswerMessageAsync(
         RestMessage sentMessage, ChatAssistantResponse response, ulong transcriptOwnerId)
     {
-        if (messageStore is null || response.SessionId is not { } sessionId)
+        if (response.SessionId is not { } sessionId)
+        {
+            logger.LogWarning(
+                "Answer message {MessageId} has no session id; it cannot be mapped for reply continuation",
+                sentMessage.Id);
             return;
+        }
+
+        if (messageStore is null)
+        {
+            logger.LogWarning(
+                "Message store is not configured; answer message {MessageId} cannot be mapped to session {SessionId}",
+                sentMessage.Id, sessionId);
+            return;
+        }
 
         try
         {
