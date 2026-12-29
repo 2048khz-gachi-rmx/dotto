@@ -81,9 +81,9 @@ internal sealed class AiAgentFactory : IAiAgentFactory
             new ApiKeyCredential(apiKey),
             new OpenAIClientOptions { Endpoint = baseUrl });
 
-        var chatClient = client
+        var chatClient = new ReasoningCompatChatClient(client
             .GetChatClient(model)
-            .AsIChatClient();
+            .AsIChatClient());
 
         var loggerFactory = _serviceProvider.GetService<ILoggerFactory>();
         return loggerFactory == null
